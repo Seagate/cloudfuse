@@ -2,6 +2,10 @@
 
 ## **Unreleased** ##
 
+### Features ###
+
+- Add s3storage `start-offline` option to allow mounting without a connection to cloud storage
+
 ### Changes ###
 
 - [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Remove Lyve Cloud bucket size (`X-Lyve-Size`) support from S3 StatFs, and the `s3storage.disable-usage` option
