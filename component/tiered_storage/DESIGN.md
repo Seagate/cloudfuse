@@ -19,6 +19,9 @@ downloads a temporary copy, which is discarded when the file is closed.
   small, understandable state machine over exhaustive bookkeeping.
 - **One authority per file.** The local copy is authoritative when present;
   otherwise the cloud copy is authoritative.
+- **Local files may mask stale cloud objects.** A stale cloud copy beneath a
+  local file is not visible to clients. Delete and rename operations that
+  would expose such a cloud object must fail rather than report success.
 - **Authority is encoded in the filesystem layout**, not in metadata. Recovery
   after a crash requires no persisted state.
 - **Fail early.** Check everything that can be checked cheaply before changing
@@ -80,8 +83,9 @@ Consequences:
 
 - Files in `cache/` are always clean. Any mutation promotes them first.
 - Files in `local/` are always treated as needing upload before deletion.
-- Location alone decides ownership. A cloud copy can remain after an
-  interrupted operation; `local/` wins until eviction replaces that copy.
+- Location alone decides ownership. A stale cloud copy can remain after an
+  interrupted operation; `local/` wins and masks it until eviction replaces
+  that copy.
 
 ## In-memory state
 
@@ -206,7 +210,7 @@ Read from the handle's file. No locking or state changes.
 1. Take the file lock.
 2. Check cloud connectivity; fail early if disconnected.
 3. Delete in the cloud. Ignore `ENOENT` (a local-owned file may never have been
-   uploaded). Return any other error. Nothing has changed locally.
+  uploaded). Return any other error without changing the local copy.
 4. Delete `local/x` or `cache/x` if present. Open handles remain valid.
 5. Remove the object from the LRU.
 
@@ -228,9 +232,9 @@ Read from the handle's file. No locking or state changes.
     | cache | cache | yes | no | no | yes |
     | "" | "" | yes | no | no | no |
 
-    To revert, rename the local file back and return the error. If the revert fails,
-    log an error naming both paths and stating that local and cloud have diverged,
-    then return the original error.
+    On cloud failure, rename the local file back and return the cloud error. If
+    the revert fails, log an error naming both paths and stating that local and
+    cloud have diverged, then return the original error.
 6. If a replaced destination had a copy in the other tree (for example
    `cache/dst` when `local/src` moved in), delete it, so the object is in at
    most one tree. This runs only after the cloud rename succeeds, so a failed
@@ -266,7 +270,8 @@ namespace if it exists in the cloud or in `local/`.
 ### DeleteDir
 
 1. Check cloud connectivity; fail early if disconnected.
-2. Delete in the cloud (ignore `ENOENT`).
+2. Delete in the cloud (ignore `ENOENT`). Return any other error without
+  removing the local directory.
 3. Remove `local/<dir>` and `cache/<dir>` if present.
 4. Return `ENOENT` only if it existed nowhere.
 
@@ -297,8 +302,8 @@ operations can leave both copies. `cache/` is never listed.
    error.
    A failed rename may lose the replaced empty `local/dst`; this is accepted.
 5. **Rename in the cloud last.** On failure, revert the local renames in
-   reverse order and return the error. If a revert fails, log an error naming
-   both paths and stating that local and cloud have diverged.
+  reverse order and return the error. If a revert fails, log an error naming
+  both paths and stating that local and cloud have diverged.
 6. Update in-memory state: LRU entries, open-handle paths and lock counts.
 
 Why local first:
@@ -308,8 +313,8 @@ Why local first:
 | Local rename | Yes (Windows, open files) | Yes |
 | Cloud rename | Yes (S3 is copy+delete per object; partial failure possible) | No |
 
-The hardest-to-undo step runs last. A partial cloud failure leaves the cloud in
-a mixed state regardless of ordering; local-first does not make that worse.
+The hardest-to-undo step runs last. A partial cloud operation or failed local
+revert can leave mixed state; local-first does not make this worse.
 
 No Windows-specific open-file pre-check is needed. On Windows, NTFS refuses to
 rename a directory while any file beneath it is open, even with
@@ -431,7 +436,7 @@ removing the local file.
 | During eviction upload | Local copy still authoritative; eviction retries |
 | After upload, before local delete | Redundant re-upload on next eviction |
 | During delete, after cloud delete | Local copy remains; user-visible as existing; delete can be retried |
-| During file/directory rename, between local and cloud steps | Local and cloud names diverge; accepted as rare |
+| During file/directory rename, between local and cloud steps | Interrupted rename may leave local and cloud names divergent; cloud errors trigger local revert |
 
 A cloud delete can succeed remotely but return an error. Reverting promotion
 after such an ambiguous failure can leave only a `cache/` copy, which startup

@@ -10,6 +10,7 @@ Full design: [DESIGN.md][design]. The "details" links below go to its sections.
 
 - **Simplicity over perfect correctness.** A small state machine; rare failures are logged, not recovered.
 - **One authority per file, encoded in the on-disk layout.** No persisted metadata, so crash recovery needs none.
+- A local file may mask a stale cloud object without a visible inconsistency. Deletes and renames return failure when cloud errors could expose that stale object.
 - **Fail early.** Cheap checks run before any change, and the hardest-to-undo step (the cloud) runs last.
 
 Non-goals: protecting local-owned data from local disk loss, and sharing a bucket between mounts. ([details][non-goals])
@@ -49,8 +50,8 @@ stateDiagram-v2
 ## Operations
 
 - Delete, rename, and promotion check `CloudConnected()` after taking locks and before changing anything, so they fail fast when offline. ([details][connectivity])
-- `DeleteFile` deletes in the cloud first, so a stale copy can't resurface.
-- `RenameFile` and `RenameDir` rename locally first (cheap to undo, and on Windows an open file fails it early with access denied), then in the cloud, reverting locally if the cloud fails. ([file][renamefile], [dir][renamedir])
+- Deletes change local state only after the cloud delete succeeds (or returns `ENOENT`).
+- `RenameFile` and `RenameDir` rename locally first, then in the cloud; cloud failures return an error and trigger a local revert. ([file][renamefile], [dir][renamedir])
 - Permissions are not tracked: chmod and chown are ignored, and everything uses the default mode set at mount. ([details][permissions])
 - Symlinks are local-only and never uploaded. ([details][dir-ops])
 
