@@ -124,11 +124,11 @@ func (suite *sizeTrackerMockTestSuite) TestStatFsUsedExceedsDisplayCapacity() {
 	suite.assert.Zero(stat.Bfree)
 }
 
-func (suite *sizeTrackerMockTestSuite) TestStatFsZeroDisplayCapacityUsesBucketFallback() {
+func (suite *sizeTrackerMockTestSuite) TestStatFsUnsetDisplayCapacityUsesBucketFallback() {
 	suite.cleanupTest()
 
 	cfg := fmt.Sprintf(
-		"libfuse:\n  display-capacity-mb: 0\nsize_tracker:\n  journal-name: %s\n  bucket-capacity-fallback: 10",
+		"size_tracker:\n  journal-name: %s\n  bucket-capacity-fallback: 10",
 		journal_test_name,
 	)
 	suite.setupTestHelper(cfg)

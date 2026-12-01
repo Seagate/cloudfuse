@@ -844,7 +844,11 @@ func (suite *sizeTrackerTestSuite) TestStatFS() {
 	suite.assert.NoError(err)
 	suite.assert.NotEqual(&common.Statfs_t{}, stat)
 
-	suite.assert.Equal(uint64(len(data)/4096), stat.Blocks)
+	expectedSizeBlocks := common.DefaultCapacityMb * common.MbToBytes / uint64(blockSize)
+	expectedUsedBlocks := uint64(len(data)) / uint64(blockSize)
+	suite.assert.Equal(expectedSizeBlocks, stat.Blocks)
+	suite.assert.Equal(expectedSizeBlocks-expectedUsedBlocks, stat.Bavail)
+	suite.assert.Equal(expectedSizeBlocks-expectedUsedBlocks, stat.Bfree)
 	suite.assert.Equal(int64(4096), stat.Bsize)
 	suite.assert.Equal(int64(4096), stat.Frsize)
 	suite.assert.Equal(uint64(255), stat.Namemax)
@@ -860,10 +864,10 @@ func (suite *sizeTrackerTestSuite) TestStatFSNoWrites() {
 	stat, ret, err := suite.sizeTracker.StatFs()
 	suite.assert.True(ret)
 	suite.assert.NoError(err)
-	suite.assert.Equal(uint64(0), stat.Blocks)
-	suite.assert.Equal(int64(4096), stat.Bsize)
-	suite.assert.Equal(uint64(0), stat.Bavail)
-	suite.assert.Equal(uint64(0), stat.Bfree)
+	suite.assert.EqualValues(common.DefaultCapacityMb*common.MbToBytes/4096, stat.Blocks)
+	suite.assert.EqualValues(4096, stat.Bsize)
+	suite.assert.EqualValues(common.DefaultCapacityMb*common.MbToBytes/4096, stat.Bavail)
+	suite.assert.EqualValues(common.DefaultCapacityMb*common.MbToBytes/4096, stat.Bfree)
 }
 
 // In order for 'go test' to run this suite, we need to create
