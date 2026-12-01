@@ -137,7 +137,7 @@ func (suite *sizeTrackerMockTestSuite) TestStatFsZeroDisplayCapacityUsesBucketFa
 	stat, ret, err := suite.sizeTracker.StatFs()
 	suite.assert.True(ret)
 	suite.assert.NoError(err)
-	suite.assert.EqualValues(10*common.MbToBytes/uint64(blockSize), stat.Blocks)
+	suite.assert.Equal(10*common.MbToBytes/uint64(blockSize), stat.Blocks)
 }
 
 // TestStatFsWithoutBucketCapacity tests that StatFs works when bucket capacity is not configured
