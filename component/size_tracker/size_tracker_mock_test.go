@@ -96,8 +96,22 @@ func (suite *sizeTrackerMockTestSuite) TestDefault() {
 	suite.assert.Equal(uint64(0), suite.sizeTracker.mountSize.GetSize())
 }
 
-// StatFs reports tracked size only; gomock fails if the next component's StatFs is called.
+// StatFs reports tracked size and display capacity; gomock fails if the next component's StatFs is called.
 func (suite *sizeTrackerMockTestSuite) TestStatFsWithBucketCapacity() {
+	defer suite.cleanupTest()
+
+	suite.sizeTracker.mountSize.Add(512 * 1024)
+
+	stat, ret, err := suite.sizeTracker.StatFs()
+	suite.assert.True(ret)
+	suite.assert.NoError(err)
+	suite.assert.NotNil(stat)
+	suite.assert.EqualValues(256, stat.Blocks)
+	suite.assert.EqualValues(128, stat.Bavail)
+	suite.assert.EqualValues(128, stat.Bfree)
+}
+
+func (suite *sizeTrackerMockTestSuite) TestStatFsUsedExceedsDisplayCapacity() {
 	defer suite.cleanupTest()
 
 	suite.sizeTracker.mountSize.Add(5 * 1024 * 1024)
@@ -105,10 +119,25 @@ func (suite *sizeTrackerMockTestSuite) TestStatFsWithBucketCapacity() {
 	stat, ret, err := suite.sizeTracker.StatFs()
 	suite.assert.True(ret)
 	suite.assert.NoError(err)
-	suite.assert.NotNil(stat)
 	suite.assert.EqualValues((5*1024*1024)/4096, stat.Blocks)
 	suite.assert.Zero(stat.Bavail)
 	suite.assert.Zero(stat.Bfree)
+}
+
+func (suite *sizeTrackerMockTestSuite) TestStatFsZeroDisplayCapacityUsesBucketFallback() {
+	suite.cleanupTest()
+
+	cfg := fmt.Sprintf(
+		"libfuse:\n  display-capacity-mb: 0\nsize_tracker:\n  journal-name: %s\n  bucket-capacity-fallback: 10",
+		journal_test_name,
+	)
+	suite.setupTestHelper(cfg)
+	defer suite.cleanupTest()
+
+	stat, ret, err := suite.sizeTracker.StatFs()
+	suite.assert.True(ret)
+	suite.assert.NoError(err)
+	suite.assert.EqualValues(10*common.MbToBytes/uint64(blockSize), stat.Blocks)
 }
 
 // TestStatFsWithoutBucketCapacity tests that StatFs works when bucket capacity is not configured
@@ -117,7 +146,7 @@ func (suite *sizeTrackerMockTestSuite) TestStatFsWithoutBucketCapacity() {
 
 	// Setup without bucket-capacity-fallback
 	cfg := fmt.Sprintf(
-		"libfuse:\n  display-capacity-mb: 1\nsize_tracker:\n  journal-name: %s",
+		"size_tracker:\n  journal-name: %s",
 		journal_test_name,
 	)
 	suite.setupTestHelper(cfg)
@@ -131,11 +160,12 @@ func (suite *sizeTrackerMockTestSuite) TestStatFsWithoutBucketCapacity() {
 	suite.assert.NoError(err)
 	suite.assert.NotNil(stat)
 
-	// Should just report mount size without any offset
-	expectedBlocks := (5 * 1024 * 1024) / 4096
+	// Without a configured bucket capacity, display capacity uses the common default.
+	expectedBlocks := common.DefaultCapacityMb * common.MbToBytes / uint64(blockSize)
+	usedBlocks := uint64((5 * 1024 * 1024) / 4096)
 	suite.assert.Equal(uint64(expectedBlocks), stat.Blocks)
-	suite.assert.Equal(uint64(0), stat.Bavail)
-	suite.assert.Equal(uint64(0), stat.Bfree)
+	suite.assert.Equal(uint64(expectedBlocks)-usedBlocks, stat.Bavail)
+	suite.assert.Equal(uint64(expectedBlocks)-usedBlocks, stat.Bfree)
 }
 
 func (suite *sizeTrackerMockTestSuite) TestConfigureDisplayCapacityExceedsBucketCapacity() {

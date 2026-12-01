@@ -419,24 +419,9 @@ func (cf *CgofuseFS) Statfs(path string, stat *fuse.Statfs_t) int {
 	if populated {
 		stat.Bsize = uint64(attr.Bsize)
 		stat.Frsize = uint64(attr.Frsize)
-		// cloud storage always sets free and avail to zero
-		statsFromCloudStorage := attr.Bfree == 0 && attr.Bavail == 0
-		// calculate blocks used from attr
-		blocksUnavailable := attr.Blocks - attr.Bavail
-		blocksUsed := attr.Blocks - attr.Bfree
-		// we only use displayCapacity to complement used size from cloud storage
-		if statsFromCloudStorage {
-			displayCapacityBlocks := fuseFS.displayCapacityMb * common.MbToBytes / uint64(
-				attr.Bsize,
-			)
-			// if used > displayCapacity, then report used and show that we are out of space
-			stat.Blocks = max(displayCapacityBlocks, blocksUnavailable)
-		} else {
-			stat.Blocks = attr.Blocks
-		}
-		// adjust avail and free to make sure we display used space correctly
-		stat.Bavail = stat.Blocks - blocksUnavailable
-		stat.Bfree = stat.Blocks - blocksUsed
+		stat.Blocks = attr.Blocks
+		stat.Bavail = attr.Bavail
+		stat.Bfree = attr.Bfree
 		stat.Files = attr.Files
 		stat.Ffree = attr.Ffree
 		stat.Namemax = attr.Namemax

@@ -680,12 +680,8 @@ func (suite *libfuseTestSuite) TestStatFsNotPopulated() {
 	testStatFsNotPopulated(suite)
 }
 
-func (suite *libfuseTestSuite) TestStatFsCloudStorageCapacity() {
-	testStatFsCloudStorageCapacity(suite)
-}
-
-func (suite *libfuseTestSuite) TestStatFsCloudStorageCapacityUsedExceedsDisplay() {
-	testStatFsCloudStorageCapacityUsedExceedsDisplay(suite)
+func (suite *libfuseTestSuite) TestStatFsPopulatedPassThrough() {
+	testStatFsPopulatedPassThrough(suite)
 }
 
 func (suite *libfuseTestSuite) TestStatFsError() {
