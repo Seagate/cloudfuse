@@ -177,7 +177,7 @@ jobs:
               echo "}" >> $cnfFile
 
       - name: Install Go
-        uses: actions/setup-go@v7.0.0
+        uses: actions/setup-go@v7.1.0
         with:
           go-version: ${{ matrix.go }}
 
@@ -1261,7 +1261,7 @@ jobs:
             shell: powershell
 
       - name: Install Go
-        uses: actions/setup-go@v7.0.0
+        uses: actions/setup-go@v7.1.0
         with:
           go-version: ${{ matrix.go }}
 
@@ -2077,7 +2077,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Go
-        uses: actions/setup-go@v7.0.0
+        uses: actions/setup-go@v7.1.0
         with:
           go-version: ${{ matrix.go }}
 
