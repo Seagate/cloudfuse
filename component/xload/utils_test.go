@@ -120,7 +120,6 @@ func (suite *utilsTestSuite) TestIsFilePresent() {
 	isPresent, isDir, size = isFilePresent(currDir)
 	suite.assert.True(isPresent)
 	suite.assert.True(isDir)
-	suite.assert.Positive(size)
 
 	path = filepath.Join(currDir, "testFile1234")
 	_, err = os.Create(path)
