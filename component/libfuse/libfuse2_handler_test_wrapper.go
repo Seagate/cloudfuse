@@ -158,7 +158,7 @@ func testStatFsNotPopulated(suite *libfuseTestSuite) {
 	suite.assert.NotZero(buf.Namemax)
 }
 
-func testStatFsCloudStorageCapacity(suite *libfuseTestSuite) {
+func testStatFsPopulatedPassThrough(suite *libfuseTestSuite) {
 	defer suite.cleanupTest()
 	path := "/"
 
@@ -179,33 +179,7 @@ func testStatFsCloudStorageCapacity(suite *libfuseTestSuite) {
 	ret := cfuseFS.Statfs(path, buf)
 
 	suite.assert.Equal(0, ret)
-	suite.assert.Equal(uint64(1024), buf.Blocks)
-	suite.assert.Equal(uint64(1014), buf.Bavail)
-	suite.assert.Equal(uint64(1014), buf.Bfree)
-}
-
-func testStatFsCloudStorageCapacityUsedExceedsDisplay(suite *libfuseTestSuite) {
-	defer suite.cleanupTest()
-	path := "/"
-
-	fuseFS.displayCapacityMb = 1
-	attr := &common.Statfs_t{
-		Frsize:  1,
-		Blocks:  5000,
-		Bavail:  0,
-		Bfree:   0,
-		Bsize:   1024,
-		Files:   6,
-		Ffree:   7,
-		Namemax: 255,
-	}
-	suite.mock.EXPECT().StatFs().Return(attr, true, nil)
-
-	buf := &fuse.Statfs_t{}
-	ret := cfuseFS.Statfs(path, buf)
-
-	suite.assert.Equal(0, ret)
-	suite.assert.Equal(uint64(5000), buf.Blocks)
+	suite.assert.Equal(uint64(10), buf.Blocks)
 	suite.assert.Equal(uint64(0), buf.Bavail)
 	suite.assert.Equal(uint64(0), buf.Bfree)
 }
