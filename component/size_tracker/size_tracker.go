@@ -44,6 +44,7 @@ type SizeTracker struct {
 	internal.BaseComponent
 	mountSize           *MountSize
 	totalBucketCapacity uint64
+	displayCapacityMb   uint64
 	hardLimitEnabled    bool
 }
 
@@ -104,22 +105,24 @@ func (st *SizeTracker) Configure(_ bool) error {
 	// TODO: document these units
 	st.totalBucketCapacity = conf.TotalBucketCapacity * common.MbToBytes
 
-	if st.totalBucketCapacity != 0 && config.IsSet("libfuse.display-capacity-mb") {
-		var displayCapacityMb uint64
-		err = config.UnmarshalKey("libfuse.display-capacity-mb", &displayCapacityMb)
-		if err != nil {
-			log.Err("SizeTracker::Configure : Invalid display capacity")
-		} else if displayCapacityMb > conf.TotalBucketCapacity {
+	st.displayCapacityMb = conf.TotalBucketCapacity
+	if st.displayCapacityMb == 0 {
+		st.displayCapacityMb = common.DefaultCapacityMb
+	}
+	if config.IsSet("libfuse.display-capacity-mb") {
+		// libfuse has already validated display-capacity-mb, so no error is possible
+		_ = config.UnmarshalKey("libfuse.display-capacity-mb", &st.displayCapacityMb)
+		if st.totalBucketCapacity != 0 && st.displayCapacityMb > conf.TotalBucketCapacity {
 			log.Err(
 				"SizeTracker::Configure : display capacity (%d MB) exceeds total bucket capacity (%d MB)",
-				displayCapacityMb,
+				st.displayCapacityMb,
 				conf.TotalBucketCapacity,
 			)
 			return fmt.Errorf(
 				"SizeTracker: invalid configuration [size_tracker.bucket-capacity-fallback (%d MB)"+
 					" cannot be less than libfuse.display-capacity-mb (%d MB)]",
 				conf.TotalBucketCapacity,
-				displayCapacityMb,
+				st.displayCapacityMb,
 			)
 		}
 	}
@@ -134,20 +137,20 @@ func (st *SizeTracker) Configure(_ bool) error {
 	journalName := defaultJournalName
 	if config.IsSet(compName + ".journal-name") {
 		journalName = conf.JournalName
-	} else {
+	} else if config.IsSet("s3storage") {
 		s3conf := s3storage.Options{}
 		if err := config.UnmarshalKey("s3storage", &s3conf); err == nil {
 			sanitizedName := common.SanitizeName(s3conf.BucketName + "-" + s3conf.PrefixPath)
-			if sanitizedName != "" {
+			if sanitizedName != "-" {
 				journalName = sanitizedName + ".dat"
 			}
-		} else {
-			azconf := azstorage.AzStorageOptions{}
-			if err := config.UnmarshalKey("azstorage", &azconf); err == nil {
-				sanitizedName := common.SanitizeName(azconf.Container + "-" + azconf.PrefixPath)
-				if sanitizedName != "" {
-					journalName = sanitizedName + ".dat"
-				}
+		}
+	} else if config.IsSet("azstorage") {
+		azconf := azstorage.AzStorageOptions{}
+		if err := config.UnmarshalKey("azstorage", &azconf); err == nil {
+			sanitizedName := common.SanitizeName(azconf.Container + "-" + azconf.PrefixPath)
+			if sanitizedName != "-" {
+				journalName = sanitizedName + ".dat"
 			}
 		}
 	}
@@ -313,13 +316,15 @@ func (st *SizeTracker) CopyFromFile(options internal.CopyFromFileOptions) error 
 func (st *SizeTracker) StatFs() (*common.Statfs_t, bool, error) {
 	log.Trace("SizeTracker::StatFs")
 
+	usedBlocks := st.mountSize.GetSize() / uint64(blockSize)
+	displayCapacityBlocks := st.displayCapacityMb * common.MbToBytes / uint64(blockSize)
+	totalBlocks := max(displayCapacityBlocks, usedBlocks)
+	freeBlocks := totalBlocks - usedBlocks
+
 	stat := common.Statfs_t{
-		Blocks: st.mountSize.GetSize() / uint64(blockSize),
-		// there is no set capacity limit in cloud storage
-		// so we use zero for free and avail
-		// this zero value is used in the libfuse component to recognize that cloud storage responded
-		Bavail:  0,
-		Bfree:   0,
+		Blocks:  totalBlocks,
+		Bavail:  freeBlocks,
+		Bfree:   freeBlocks,
 		Bsize:   blockSize,
 		Ffree:   1e9,
 		Files:   1e9,
