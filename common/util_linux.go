@@ -154,7 +154,7 @@ func GetAvailFree(path string) (avail, free uint64, err error) {
 
 func GetAvailFreeTotal(path string) (avail, free, total uint64, err error) {
 	var stat unix.Statfs_t
-	unix.Statfs(path, &stat)
+	err = unix.Statfs(path, &stat)
 	// unix.Statfs calls statfs, which states "unit is bsize" (not iosize/frsize)
 	blocksToBytes := uint64(stat.Bsize)
 	return stat.Bavail * blocksToBytes, stat.Bfree * blocksToBytes, stat.Blocks * blocksToBytes, err
