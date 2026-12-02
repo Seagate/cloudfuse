@@ -17,7 +17,7 @@ jobs:
     runs-on: windows-latest
     env:
       go: "1.27"
-      winfsp: winfsp-2.1.25156.msi
+      winfsp: winfsp-2.2.26323.msi
       CGO_ENABLED: "0"
     steps:
       - parallel:
