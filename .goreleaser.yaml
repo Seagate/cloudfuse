@@ -8,266 +8,144 @@ before:
     - go mod tidy
     - sh ./scripts/gen_manpages.sh
     - sh ./scripts/gen_completions.sh
-    - go install github.com/goreleaser/chglog/cmd/chglog@latest
-    - chglog init
+    - sh ./scripts/gen_changelog.sh "{{ .Version }}" "{{ .PreviousTag }}"
 
+report_sizes: true
+
+# Later entries reuse the first entry of each list via YAML merge keys; local
+# keys take precedence over merged ones.
 builds:
-  - id: windows
-    goos:
-      - windows
-    goarch:
-      - amd64
+  - &windows-build
+    id: windows
+    goos: [windows]
+    goarch: [amd64]
     env:
       - CGO_ENABLED=0
+    buildmode: pie
     flags:
       - -trimpath
-      - -buildmode=pie
     mod_timestamp: "{{ .CommitTimestamp }}"
-    ldflags:
-      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{.Commit}} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }}
+    ldflags: &ldflags
+      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{ .FullCommit }} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }}
 
-  - id: windows-startup
+  - <<: *windows-build
+    id: windows-startup
     main: ./tools/windows-startup/main.go
     binary: windows-startup
-    goos:
-      - windows
-    goarch:
-      - amd64
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-      - -buildmode=pie
-    mod_timestamp: "{{ .CommitTimestamp }}"
-    ldflags:
-      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{.Commit}} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }}
 
-  - id: windows-service
+  - <<: *windows-build
+    id: windows-service
     main: ./tools/windows-service/main.go
     binary: windows-service
-    goos:
-      - windows
-    goarch:
-      - amd64
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-      - -buildmode=pie
-    mod_timestamp: "{{ .CommitTimestamp }}"
-    ldflags:
-      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{.Commit}} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }}
 
-  - id: windows-health-monitor
+  - <<: *windows-build
+    id: windows-health-monitor
     main: ./tools/health-monitor/main.go
     binary: cfusemon
-    goos:
-      - windows
-    goarch:
-      - amd64
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-      - -buildmode=pie
-    mod_timestamp: "{{ .CommitTimestamp }}"
-    ldflags:
-      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{.Commit}} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }}
 
-  - id: linux-amd64-fuse3
-    goos:
-      - linux
-    goarch:
-      - amd64
-    env:
-      - CGO_ENABLED=1
-      - CGO_LDFLAGS=-L/usr/lib/x86_64-linux-gnu
-      - CC=zig cc -target x86_64-linux-gnu -isystem /usr/lib/x86_64-linux-gnu -iwithsysroot /usr/include
-      - CXX=zig c++ -target x86_64-linux-gnu -isystem /usr/lib/x86_64-linux-gnu -iwithsysroot /usr/include
-    flags:
-      - -trimpath
-      - -buildmode=pie
-      - -tags=fuse3
-    mod_timestamp: "{{ .CommitTimestamp }}"
-    ldflags:
-      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{.Commit}} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }} -L /usr/lib/x86_64-linux-gnu
-
-  - id: linux-amd64-fuse2
-    goos:
-      - linux
-    goarch:
-      - amd64
-    env:
-      - CGO_ENABLED=1
-      - CGO_LDFLAGS=-L/usr/lib/x86_64-linux-gnu
-      - CC=zig cc -target x86_64-linux-gnu -isystem /usr/lib/x86_64-linux-gnu -iwithsysroot /usr/include
-      - CXX=zig c++ -target x86_64-linux-gnu -isystem /usr/lib/x86_64-linux-gnu -iwithsysroot /usr/include
-    flags:
-      - -trimpath
-      - -buildmode=pie
-    mod_timestamp: "{{ .CommitTimestamp }}"
-    ldflags:
-      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{.Commit}} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }} -L /usr/lib/x86_64-linux-gnu
-
-  - id: linux-amd64-health-monitor
+  - &linux-build
+    id: linux-health-monitor
     main: ./tools/health-monitor/main.go
     binary: cfusemon
-    goos:
-      - linux
-    goarch:
-      - amd64
+    goos: [linux]
+    goarch: [amd64, arm64]
+    goamd64: [v1]
+    goarm64: [v8.0]
     env:
       - CGO_ENABLED=0
+    buildmode: pie
     flags:
       - -trimpath
-      - -buildmode=pie
     mod_timestamp: "{{ .CommitTimestamp }}"
-    ldflags:
-      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{.Commit}} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }}
+    ldflags: *ldflags
 
-  - id: linux-arm64-fuse3
-    goos:
-      - linux
-    goarch:
-      - arm64
-    env:
-      - CGO_ENABLED=1
-      - CGO_LDFLAGS=-L/usr/lib/aarch64-linux-gnu
-      - CC=zig cc -target aarch64-linux-gnu -isystem /usr/lib/aarch64-linux-gnu -iwithsysroot /usr/include
-      - CXX=zig c++ -target aarch64-linux-gnu  -isystem /usr/lib/aarch64-linux-gnu -iwithsysroot /usr/include
-    flags:
-      - -trimpath
-      - -buildmode=pie
-      - -tags=fuse3
-    mod_timestamp: "{{ .CommitTimestamp }}"
-    ldflags:
-      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{.Commit}} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }}
+  # libfuse requires cgo; zig cross-compiles against the system libfuse headers.
+  - <<: *linux-build
+    id: linux-fuse3
+    main: .
+    binary: cloudfuse
+    env: []
+    tags:
+      - fuse3
+    overrides: &cgo-overrides
+      - goos: linux
+        goarch: amd64
+        env:
+          - CGO_ENABLED=1
+          - CGO_LDFLAGS=-L/usr/lib/x86_64-linux-gnu
+          - CC=zig cc -target x86_64-linux-gnu -isystem /usr/lib/x86_64-linux-gnu -iwithsysroot /usr/include
+          - CXX=zig c++ -target x86_64-linux-gnu -isystem /usr/lib/x86_64-linux-gnu -iwithsysroot /usr/include
+      - goos: linux
+        goarch: arm64
+        env:
+          - CGO_ENABLED=1
+          - CGO_LDFLAGS=-L/usr/lib/aarch64-linux-gnu
+          - CC=zig cc -target aarch64-linux-gnu -isystem /usr/lib/aarch64-linux-gnu -iwithsysroot /usr/include
+          - CXX=zig c++ -target aarch64-linux-gnu -isystem /usr/lib/aarch64-linux-gnu -iwithsysroot /usr/include
 
-  - id: linux-arm64-fuse2
-    goos:
-      - linux
-    goarch:
-      - arm64
-    env:
-      - CGO_ENABLED=1
-      - CGO_LDFLAGS=-L/usr/lib/aarch64-linux-gnu
-      - CC=zig cc -target aarch64-linux-gnu -isystem /usr/lib/aarch64-linux-gnu -iwithsysroot /usr/include
-      - CXX=zig c++ -target aarch64-linux-gnu  -isystem /usr/lib/aarch64-linux-gnu -iwithsysroot /usr/include
-    flags:
-      - -trimpath
-      - -buildmode=pie
-    mod_timestamp: "{{ .CommitTimestamp }}"
-    ldflags:
-      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{.Commit}} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }}
-
-  - id: linux-arm64-health-monitor
-    main: ./tools/health-monitor/main.go
-    binary: cfusemon
-    goos:
-      - linux
-    goarch:
-      - arm64
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-      - -buildmode=pie
-    mod_timestamp: "{{ .CommitTimestamp }}"
-    ldflags:
-      - -s -w -X github.com/Seagate/cloudfuse/common.GitCommit={{.Commit}} -X github.com/Seagate/cloudfuse/common.CommitDate={{ .CommitDate }}
+  - <<: *linux-build
+    id: linux-fuse2
+    main: .
+    binary: cloudfuse
+    env: []
+    overrides: *cgo-overrides
 
 checksum:
   name_template: "checksums_sha256.txt"
   algorithm: sha256
 
 archives:
-  - id: linux-amd64-fuse3
-    ids:
-      - linux-amd64-fuse3
-      - linux-amd64-health-monitor
+  - &archive
+    id: linux-fuse3
+    ids: [linux-fuse3, linux-health-monitor]
     formats: ["tar.gz"]
     name_template: "{{ .ProjectName }}_fuse3_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    builds_info:
+      owner: root
+      group: root
+      mtime: "{{ .CommitDate }}"
     files:
-      - LICENSE
-      - README.md
-      - NOTICE
+      - src: LICENSE
+        info: &archive-file-info
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: README.md
+        info: *archive-file-info
+      - src: NOTICE
+        info: *archive-file-info
       - src: setup/baseConfig.yaml
         dst: ./samples/baseConfig.yaml
+        info: *archive-file-info
       - src: sample_configs/*
         dst: ./samples/
+        info: *archive-file-info
 
-  - id: linux-arm64-fuse3
-    ids:
-      - linux-arm64-fuse3
-      - linux-arm64-health-monitor
-    formats: ["tar.gz"]
-    name_template: "{{ .ProjectName }}_fuse3_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    files:
-      - LICENSE
-      - README.md
-      - NOTICE
-      - src: setup/baseConfig.yaml
-        dst: ./samples/baseConfig.yaml
-      - src: sample_configs/*
-        dst: ./samples/
-
-  - id: linux-amd64-fuse2
-    ids:
-      - linux-amd64-fuse2
-      - linux-amd64-health-monitor
-    formats: ["tar.gz"]
+  - <<: *archive
+    id: linux-fuse2
+    ids: [linux-fuse2, linux-health-monitor]
     name_template: "{{ .ProjectName }}_fuse2_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    files:
-      - LICENSE
-      - README.md
-      - NOTICE
-      - src: setup/baseConfig.yaml
-        dst: ./samples/baseConfig.yaml
-      - src: sample_configs/*
-        dst: ./samples/
 
-  - id: linux-arm64-fuse2
-    ids:
-      - linux-arm64-fuse2
-      - linux-arm64-health-monitor
-    formats: ["tar.gz"]
-    name_template: "{{ .ProjectName }}_fuse2_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    files:
-      - LICENSE
-      - README.md
-      - NOTICE
-      - src: setup/baseConfig.yaml
-        dst: ./samples/baseConfig.yaml
-      - src: sample_configs/*
-        dst: ./samples/
-
-  - id: windows
-    ids:
-      - windows
-      - windows-startup
-      - windows-health-monitor
-      - windows-service
+  - <<: *archive
+    id: windows
+    ids: [windows, windows-startup, windows-health-monitor, windows-service]
     formats: ["zip"]
-    files:
-      - LICENSE
-      - README.md
-      - NOTICE
-      - src: setup/baseConfig.yaml
-        dst: ./samples/baseConfig.yaml
-      - src: sample_configs/*
-        dst: ./samples/
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
 release:
+  prerelease: auto
+  preflight:
+    fail_on_error: true
   extra_files:
     - glob: ./build/Output/cloudfuse_{{.Version}}_windows_amd64.exe
 
 nfpms:
-  - id: linux-fuse3
-    package_name: cloudfuse
-    ids:
-      - linux-amd64-fuse3
-      - linux-arm64-fuse3
+  - &nfpm
+    id: linux-fuse3
+    ids: [linux-fuse3, linux-health-monitor]
     file_name_template: "{{ .ProjectName }}_fuse3_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    package_name: cloudfuse
     vendor: Seagate Technology
     homepage: https://github.com/Seagate/cloudfuse
     maintainer: Seagate Technology <cloudfuse@seagate.com>
@@ -277,158 +155,132 @@ nfpms:
       system. You can easily read and write to the cloud, and connect programs
       on your computer to the cloud even if they're not cloud-aware.
     license: MIT
-    changelog: "changelog.yml"
+    changelog: changelog.yml
     formats:
       - deb
       - rpm
     section: utils
-
-    # Contents to add to the package.
-    # GoReleaser will automatically add the binaries.
+    mtime: "{{ .CommitDate }}"
+    rpm:
+      group: System Environment/Base
+    deb:
+      lintian_overrides:
+        # cfusemon is a pure-Go (CGO_ENABLED=0) binary, so it is static by design.
+        - shared-library-lacks-prerequisites [usr/bin/cfusemon]
+        # The packaged changelog holds one release; Debian ITP bugs do not apply.
+        - initial-upload-closes-no-bugs
+    # nFPM's doc/license types are RPM-only and are dropped from debs, so those
+    # files are listed once per packager.
     contents:
-      - src: './dist/linux-{{ .Arch }}-health-monitor_linux_{{ .Arch }}{{- if eq .Arch "amd64" }}_{{ .Amd64 }}{{- else }}_{{ .Arm64 }}{{ end }}/cfusemon'
-        dst: /usr/bin/cfusemon
-        file_info:
-          mode: 0755
-      - src: NOTICE
-        dst: /usr/share/doc/cloudfuse/NOTICE
-        file_info:
-          mode: 0644
       - src: LICENSE
         dst: /usr/share/doc/cloudfuse/LICENSE
+        packager: deb
         file_info:
           mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: LICENSE
+        dst: /usr/share/licenses/cloudfuse/LICENSE
+        type: license
+        packager: rpm
+        file_info:
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        dst: /usr/share/doc/cloudfuse/NOTICE
+        packager: deb
+        file_info:
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        dst: /usr/share/doc/cloudfuse/NOTICE
+        type: doc
+        packager: rpm
+        file_info:
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
       - src: copyright
         dst: /usr/share/doc/cloudfuse/copyright
+        packager: deb
         file_info:
           mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: copyright
+        dst: /usr/share/doc/cloudfuse/copyright
+        type: doc
+        packager: rpm
+        file_info:
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
       - src: setup/baseConfig.yaml
         dst: /usr/share/doc/cloudfuse/examples/baseConfig.yaml
         file_info:
           mode: 0644
+          mtime: "{{ .CommitDate }}"
       - src: sample_configs/*
         dst: /usr/share/doc/cloudfuse/examples/
         file_info:
           mode: 0644
+          mtime: "{{ .CommitDate }}"
       - src: ./manpages/*
         dst: /usr/share/man/man1/
         file_info:
           mode: 0644
+          mtime: "{{ .CommitDate }}"
       - src: ./completions/cloudfuse.bash
         dst: /usr/share/bash-completion/completions/cloudfuse
         file_info:
           mode: 0644
+          mtime: "{{ .CommitDate }}"
       - src: ./completions/_cloudfuse
         dst: /usr/share/zsh/site-functions/_cloudfuse
         file_info:
           mode: 0644
+          mtime: "{{ .CommitDate }}"
       - src: ./completions/cloudfuse.fish
         dst: /usr/share/fish/vendor_completions.d/cloudfuse.fish
         file_info:
           mode: 0644
-
+          mtime: "{{ .CommitDate }}"
     overrides:
       deb:
         dependencies:
           - fuse3
           - libfuse3-3 | libfuse3-4
           - libc6 (>= 2.24)
-
       rpm:
         dependencies:
           - fuse3
           - fuse3-libs
           - glibc >= 2.24
 
-  - id: linux-fuse2
-    package_name: cloudfuse
-    ids:
-      - linux-amd64-fuse2
-      - linux-arm64-fuse2
+  - <<: *nfpm
+    id: linux-fuse2
+    ids: [linux-fuse2, linux-health-monitor]
     file_name_template: "{{ .ProjectName }}_fuse2_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    vendor: Seagate Technology
-    homepage: https://github.com/Seagate/cloudfuse
-    maintainer: Seagate Technology <cloudfuse@seagate.com>
-    description: |-
-      FUSE file system for interacting with S3 and Azure storage
-      Cloudfuse provides the ability to mount a cloud bucket in your local file
-      system. You can easily read and write to the cloud, and connect programs
-      on your computer to the cloud even if they're not cloud-aware.
-    license: MIT
-    changelog: "changelog.yml"
-    formats:
-      - deb
-      - rpm
-    section: utils
-
-    # Contents to add to the package.
-    # GoReleaser will automatically add the binaries.
-    contents:
-      - src: './dist/linux-{{ .Arch }}-health-monitor_linux_{{ .Arch }}{{- if eq .Arch "amd64" }}_{{ .Amd64 }}{{- else }}_{{ .Arm64 }}{{ end }}/cfusemon'
-        dst: /usr/bin/cfusemon
-        file_info:
-          mode: 0755
-      - src: NOTICE
-        dst: /usr/share/doc/cloudfuse/NOTICE
-        file_info:
-          mode: 0644
-      - src: LICENSE
-        dst: /usr/share/doc/cloudfuse/LICENSE
-        file_info:
-          mode: 0644
-      - src: copyright
-        dst: /usr/share/doc/cloudfuse/copyright
-        file_info:
-          mode: 0644
-      - src: setup/baseConfig.yaml
-        dst: /usr/share/doc/cloudfuse/examples/baseConfig.yaml
-        file_info:
-          mode: 0644
-      - src: sample_configs/*
-        dst: /usr/share/doc/cloudfuse/examples/
-        file_info:
-          mode: 0644
-      - src: ./manpages/*
-        dst: /usr/share/man/man1/
-        file_info:
-          mode: 0644
-      - src: ./completions/cloudfuse.bash
-        dst: /usr/share/bash-completion/completions/cloudfuse
-        file_info:
-          mode: 0644
-      - src: ./completions/_cloudfuse
-        dst: /usr/share/zsh/site-functions/_cloudfuse
-        file_info:
-          mode: 0644
-      - src: ./completions/cloudfuse.fish
-        dst: /usr/share/fish/vendor_completions.d/cloudfuse.fish
-        file_info:
-          mode: 0644
-
     overrides:
       deb:
         dependencies:
           - fuse
           - libfuse2
           - libc6 (>= 2.24)
-
       rpm:
         dependencies:
           - fuse
           - fuse-libs
           - glibc >= 2.24
 
+sboms:
+  - artifacts: archive
+
 signs:
   - cmd: cosign
     args:
       - "sign-blob"
-      - "${artifact}"
       - "--bundle=${signature}"
+      - "${artifact}"
       - "--yes"
     artifacts: checksum
     signature: "${artifact}.bundle"
-    env:
-      - COSIGN_EXPERIMENTAL=1
 
 metadata:
   mod_timestamp: "{{ .CommitTimestamp }}"
