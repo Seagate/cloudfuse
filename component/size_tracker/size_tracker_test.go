@@ -138,11 +138,31 @@ func (suite *sizeTrackerTestSuite) cleanupTest() {
 
 // Tests the default configuration
 func (suite *sizeTrackerTestSuite) TestDefault() {
+	suite.cleanupTest()
+	cfg := fmt.Sprintf("loopbackfs:\n  path: %s", suite.loopback_storage_path)
+	suite.setupTestHelper(cfg)
 	defer suite.cleanupTest()
 	suite.assert.Equal("size_tracker", suite.sizeTracker.Name())
+	suite.assert.Equal(defaultJournalName, suite.sizeTracker.mountSize.journalPath)
 	suite.assert.Equal(uint64(0), suite.sizeTracker.mountSize.GetSize())
+	suite.assert.EqualValues(common.DefaultCapacityMb, suite.sizeTracker.displayCapacityMb)
 	suite.assert.Zero(suite.sizeTracker.totalBucketCapacity)
 	suite.assert.False(suite.sizeTracker.hardLimitEnabled)
+}
+
+func (suite *sizeTrackerTestSuite) TestConfig() {
+	suite.cleanupTest()
+	cfg := fmt.Sprintf(
+		"libfuse:\n  display-capacity-mb: 1000\n\nloopbackfs:\n  path: %s\n\nsize_tracker:\n  journal-name: %s\n  bucket-capacity-fallback: 10000\n  hard-limit: true",
+		suite.loopback_storage_path,
+		journal_test_name,
+	)
+	suite.setupTestHelper(cfg)
+	defer suite.cleanupTest()
+	suite.assert.Equal(journal_test_name, suite.sizeTracker.mountSize.journalPath)
+	suite.assert.EqualValues(1000, suite.sizeTracker.displayCapacityMb)
+	suite.assert.EqualValues(10000*common.MbToBytes, suite.sizeTracker.totalBucketCapacity)
+	suite.assert.True(suite.sizeTracker.hardLimitEnabled)
 }
 
 func (suite *sizeTrackerTestSuite) TestDeleteDir() {
