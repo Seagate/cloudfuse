@@ -912,7 +912,8 @@ func (suite *sizeTrackerTestSuite) TestStatFsUnsetDisplayCapacityUsesBucketFallb
 	suite.cleanupTest()
 
 	cfg := fmt.Sprintf(
-		"size_tracker:\n  journal-name: %s\n  bucket-capacity-fallback: 10",
+		"loopbackfs:\n  path: %s\n\nsize_tracker:\n  journal-name: %s\n  bucket-capacity-fallback: 10",
+		suite.loopback_storage_path,
 		journal_test_name,
 	)
 	suite.setupTestHelper(cfg)
