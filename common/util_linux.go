@@ -145,11 +145,19 @@ func GetDiskUsageFromStatfs(path string) (float64, float64, error) {
 // total free bytes, including those reserved for root, on the filesystem
 // containing path.
 func GetAvailFree(path string) (avail, free uint64, err error) {
-	var stat unix.Statfs_t
-	if err := unix.Statfs(path, &stat); err != nil {
+	avail, free, _, err = GetAvailFreeTotal(path)
+	if err != nil {
 		return 0, 0, err
 	}
-	return stat.Bavail * uint64(stat.Frsize), stat.Bfree * uint64(stat.Frsize), nil
+	return avail, free, nil
+}
+
+func GetAvailFreeTotal(path string) (avail, free, total uint64, err error) {
+	var stat unix.Statfs_t
+	unix.Statfs(path, &stat)
+	// unix.Statfs calls statfs, which states "unit is bsize" (not iosize/frsize)
+	blocksToBytes := uint64(stat.Bsize)
+	return stat.Bavail * blocksToBytes, stat.Bfree * blocksToBytes, stat.Blocks * blocksToBytes, err
 }
 
 // GetFileTimes returns the access and change times of a local file. The

@@ -1616,17 +1616,25 @@ func (c *TieredStorage) FileUsed(name string) error {
 }
 
 func (c *TieredStorage) StatFs() (*common.Statfs_t, bool, error) {
-	const blockSize = 4096
 
-	physicalFree, _, err := common.GetAvailFree(c.tieredRoot)
-	if err != nil {
-		return nil, false, err
+	statfs, populated, err := c.NextComponent().StatFs()
+	if populated {
+		return statfs, populated, err
 	}
-	available := min(uint64(max(int64(c.maxSize)-c.diskUsage.Used(), 0)), physicalFree)
+
+	log.Trace("TieredStorage::StatFs")
+
+	// StatFs is not handled by NextComponent
+	// return complete statistics from the host filesystem backing tiered storage
+	avail, free, total, err := common.GetAvailFreeTotal(c.tieredRoot)
+	if err != nil {
+		return nil, true, err
+	}
+	const blockSize = 4096
 	stat := &common.Statfs_t{
-		Blocks:  uint64(c.maxSize) / blockSize,
-		Bavail:  available / blockSize,
-		Bfree:   available / blockSize,
+		Blocks:  total / blockSize,
+		Bavail:  avail / blockSize,
+		Bfree:   free / blockSize,
 		Bsize:   blockSize,
 		Frsize:  blockSize,
 		Files:   1e9,
