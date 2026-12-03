@@ -418,7 +418,7 @@ func (suite *dirTestSuite) TestDirCreateDeepPath() {
 
 	err := os.MkdirAll(deepPath, 0777)
 	suite.Error(err)
-	suite.ErrorIs(err, syscall.ENAMETOOLONG)
+	suite.ErrorIs(err, errNameTooLong)
 
 	// cleanup any intermediate directories created before the limit was hit
 	suite.dirTestCleanup([]string{topDir})
@@ -446,7 +446,7 @@ func (suite *dirTestSuite) TestDirRenameDeepPath() {
 		}
 		deepest = next
 	}
-	suite.ErrorIs(err, syscall.ENAMETOOLONG)
+	suite.ErrorIs(err, errNameTooLong)
 
 	// A source directory at a shallow, valid depth.
 	srcDir := suite.testPath + "/renamesrc"
@@ -457,7 +457,7 @@ func (suite *dirTestSuite) TestDirRenameDeepPath() {
 	// so renaming into a child of it fails only because the path is too deep.
 	err = os.Rename(srcDir, filepath.Join(deepest, "child"))
 	suite.Error(err)
-	suite.ErrorIs(err, syscall.ENAMETOOLONG)
+	suite.ErrorIs(err, errNameTooLong)
 
 	suite.dirTestCleanup([]string{srcDir, topDir})
 }
