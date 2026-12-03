@@ -1,5 +1,55 @@
 # Cloudfuse Changelog #
 
+## **Unreleased** ##
+
+### Features ###
+
+- Add s3storage `start-offline` option to allow mounting without a connection to cloud storage
+
+### Changes ###
+
+- [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Remove Lyve Cloud bucket size (`X-Lyve-Size`) support from S3 StatFs, and the `s3storage.disable-usage` option
+- [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Remove size_tracker multi-server eviction offset; StatFs now reports only the tracked mount size
+- [#1153](https://github.com/Seagate/cloudfuse/pull/1153) S3 endpoint no longer defaults to Lyve Cloud; when unset, the AWS SDK resolves it (`AWS_ENDPOINT_URL`, shared config, or AWS S3)
+- [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Run S3 tests against local emulators instead of Lyve Cloud
+
+## **2.4.2** ##
+
+November 16th 2026
+This version is based on [blobfuse2 2.5.2](https://github.com/Azure/azure-storage-fuse/releases/tag/blobfuse2-2.5.2) (upstream).
+
+### Bug Fixes ###
+
+- [#1124](https://github.com/Seagate/cloudfuse/pull/1124) Stop constantly scanning cached files when file cache hard-limit is set.
+
+## **2.4.1** ##
+
+October 28th 2026
+This version is based on [blobfuse2 2.5.2](https://github.com/Azure/azure-storage-fuse/releases/tag/blobfuse2-2.5.2) (upstream).
+
+### Bug Fixes ###
+
+- [#1098](https://github.com/Seagate/cloudfuse/pull/1098) Fix handle leak on failed upload and improve error handling
+
+## **2.4.0** ##
+
+October 20th 2026
+This version is based on [blobfuse2 2.5.2](https://github.com/Azure/azure-storage-fuse/releases/tag/blobfuse2-2.5.2) (upstream).
+
+### Features ###
+
+- [#973](https://github.com/Seagate/cloudfuse/pull/973) Improve S3 directory listing: add `require-dir-markers` option and `add-dir-markers` command
+- [#1060](https://github.com/Seagate/cloudfuse/pull/1060) Attr_cache now performs read ahead of attributes when reading directories to reduce the number of calls to the cloud
+- [#1061](https://github.com/Seagate/cloudfuse/pull/1061) Improved file cache performance
+
+### Bug Fixes ###
+
+- [#1077](https://github.com/Seagate/cloudfuse/pull/1077) Fix race conditions in file cache and block cache
+
+### Security ###
+
+- [#1096](https://github.com/Seagate/cloudfuse/pull/1096) Update Go toolchain to 1.27.3 to fix security vulnerabilities
+
 ## **2.3.3** ##
 
 September 14th 2026

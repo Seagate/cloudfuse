@@ -28,10 +28,13 @@ package common
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/shirou/gopsutil/v4/mem"
 	"golang.org/x/sys/windows"
@@ -44,7 +47,7 @@ func NotifyMountToParent() error {
 
 // totalSectors walks through all files in the path and gives an estimate of the total number of sectors
 // that are being used. Based on https://stackoverflow.com/questions/32482673/how-to-get-directory-total-size
-func totalSectors(path string) int64 {
+func totalSectors(path string) (int64, error) {
 	//bytes per sector is hard coded to 4096 bytes since syscall to windows and BytesPerSector for the drive in question is an estimate.
 	// https://devblogs.microsoft.com/oldnewthing/20160427-00/?p=93365
 
@@ -62,20 +65,22 @@ func totalSectors(path string) int64 {
 		return err
 	})
 
-	// TODO: Handle this error properly
 	if err != nil {
-		return totalSectors
+		return totalSectors, err
 	}
 
-	return totalSectors
+	return totalSectors, nil
 
 }
 
 // GetUsage: The current disk usage in bytes
 func GetUsage(path string) (float64, error) {
-	totalSectors := totalSectors(path)
+	sectors, err := totalSectors(path)
+	if err != nil {
+		return 0, fmt.Errorf("failed to measure %s: %w", path, err)
+	}
 
-	totalBytes := float64(totalSectors * SectorSize)
+	totalBytes := float64(sectors * SectorSize)
 
 	return totalBytes, nil
 }
@@ -99,22 +104,29 @@ func GetDiskUsageFromStatfs(path string) (float64, float64, error) {
 	return usedSpace, float64(usedSpace) / float64(total) * 100, nil
 }
 
-// GetAvailFree: Available blocks
-func GetAvailFree(path string) (uint64, uint64, error) {
-	var free, total, avail uint64
-
-	// Get path to the cache
+// GetAvailFree returns the bytes available to the caller, honoring per-user
+// quotas, and the total free bytes on the volume containing path.
+func GetAvailFree(path string) (avail, free uint64, err error) {
 	pathPtr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, 0, err
 	}
-	err = windows.GetDiskFreeSpaceEx(pathPtr, &free, &total, &avail)
-	if err != nil {
+	var total uint64
+	if err := windows.GetDiskFreeSpaceEx(pathPtr, &avail, &total, &free); err != nil {
 		return 0, 0, err
 	}
-	// Quick fix: Convert bytes to number of blocks to match Linux implementation for now.
-	// TODO: Eventually, change this back to return bytes instead of blocks, and fix linux implementation to match.
-	return avail / 4096, free / 4096, nil
+	return avail, free, nil
+}
+
+// GetFileTimes returns the last access and creation times of a local file.
+// The modification time is available portably from info.ModTime.
+func GetFileTimes(info fs.FileInfo) (atime, ctime time.Time) {
+	stat, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	if !ok {
+		return info.ModTime(), info.ModTime()
+	}
+	return time.Unix(0, stat.LastAccessTime.Nanoseconds()),
+		time.Unix(0, stat.CreationTime.Nanoseconds())
 }
 
 // GetFreeRam: Available ram

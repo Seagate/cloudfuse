@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/Seagate/cloudfuse/common"
+	"github.com/Seagate/cloudfuse/common/cache_size"
 	"github.com/Seagate/cloudfuse/common/config"
 	"github.com/Seagate/cloudfuse/common/log"
 	"github.com/Seagate/cloudfuse/internal"
@@ -68,12 +69,13 @@ type FileCache struct {
 	policyTrace     bool
 	missedChmodList sync.Map      // uses object name (common.JoinUnixFilepath)
 	pendingOps      sync.Map      // uses object name (common.JoinUnixFilepath)
-	pendingOpAdded  chan struct{} // signals when an offline operation is queued
+	pendingOpAdded  chan struct{} // signals when a pending operation is queued
 	mountPath       string        // uses os.Separator (filepath.Join)
 	allowOther      bool
 	offloadIO       bool
 	offlineAccess   bool
 	maxCacheSizeMB  float64
+	cacheSize       *cache_size.Tracker // bytes used under tmpPath, shared with the cache policy
 
 	defaultPermission os.FileMode
 
@@ -85,9 +87,11 @@ type FileCache struct {
 	fileCloseOpt sync.WaitGroup
 
 	componentStopping     chan struct{}
+	pendingOpsWorker      sync.WaitGroup
 	schedule              WeeklySchedule
 	activeWindows         atomic.Int32
-	startScheduledUploads chan struct{}
+	scheduleLock          sync.RWMutex  // guards startScheduledUploads and window open/close transitions
+	startScheduledUploads chan struct{} // closed while uploads are allowed
 	cronScheduler         *cron.Cron
 }
 
@@ -192,10 +196,8 @@ func (fc *FileCache) Start(ctx context.Context) error {
 	} else {
 		close(fc.startScheduledUploads)
 	}
-	if fc.syncsPendingOps() {
-		fc.pendingOpAdded = make(chan struct{}, 1)
-		go fc.servicePendingOps()
-	}
+	fc.pendingOpAdded = make(chan struct{}, 1)
+	fc.pendingOpsWorker.Go(fc.servicePendingOps)
 
 	return nil
 }
@@ -206,6 +208,7 @@ func (fc *FileCache) Stop() error {
 
 	// stop async uploads
 	close(fc.componentStopping)
+	fc.pendingOpsWorker.Wait()
 
 	// Stop the cron scheduler and wait for running jobs to complete
 	if fc.cronScheduler != nil {
@@ -328,7 +331,7 @@ func (fc *FileCache) Configure(_ bool) error {
 		}
 	}
 
-	avail, err := fc.getAvailableSize()
+	avail, _, err := common.GetAvailFree(fc.tmpPath)
 	if err != nil {
 		log.Err(
 			"FileCache::Configure : config error %s [%s]. Assigning a default value of 4GB or if any value is assigned to .disk-size-mb in config.",
@@ -370,6 +373,8 @@ func (fc *FileCache) Configure(_ bool) error {
 		fc.defaultPermission = common.DefaultFilePermissionBits
 	}
 
+	// the cache policy measures usage when it starts, and reconciles it periodically
+	fc.cacheSize = cache_size.NewTracker(reconcileUsageInterval, fc.tmpPath)
 	cacheConfig := fc.GetPolicyConfig(conf)
 	fc.policy = NewLRUPolicy(cacheConfig)
 	if fc.policy == nil {
@@ -463,6 +468,7 @@ func (fc *FileCache) GetPolicyConfig(conf FileCacheOptions) cachePolicyConfig {
 		lowThreshold:  float64(conf.LowThreshold),
 		cacheTimeout:  uint32(fc.cacheTimeout),
 		maxSizeMB:     fc.maxCacheSizeMB,
+		cacheSize:     fc.cacheSize,
 		fileLocks:     fc.fileLocks,
 		policyTrace:   conf.EnablePolicyTrace,
 		pendingOps:    &fc.pendingOps,
@@ -492,14 +498,14 @@ func (fc *FileCache) StatFs() (*common.Statfs_t, bool, error) {
 		log.Err("FileCache::StatFs : Not responding to StatFs because max cache size is zero")
 		return nil, false, nil
 	}
-	usage, _ := common.GetUsage(fc.tmpPath)
+	usage := float64(fc.cacheSize.Used())
 	available := maxCacheSize - usage
 
 	// how much space is available on the underlying file system?
-	availableOnCacheFS, err := fc.getAvailableSize()
+	availableOnCacheFS, _, err := common.GetAvailFree(fc.tmpPath)
 	if err != nil {
 		log.Err(
-			"FileCache::StatFs : Not responding to StatFs because getAvailableSize failed. Here's why: %v",
+			"FileCache::StatFs : Not responding to StatFs because GetAvailFree failed. Here's why: %v",
 			err,
 		)
 		return nil, false, err
@@ -778,7 +784,7 @@ func (fc *FileCache) StreamDir(
 			if err == nil {
 				// Case 2 (file only in local cache) so create a new attributes and add them to the storage attributes
 				log.Debug("FileCache::StreamDir : serving %s from local cache", entryPath)
-				attrs = append(attrs, newObjAttr(entryPath, info))
+				attrs = append(attrs, internal.NewLocalObjAttr(entryPath, info))
 			}
 		}
 	}
@@ -1262,7 +1268,7 @@ func (fc *FileCache) CreateFile(options internal.CreateFileOptions) (*handlemap.
 	if !fc.NextComponent().CloudConnected() {
 		if !fc.offlineAccess {
 			log.Err("FileCache::CreateFile : %s failed (offline access disabled)", options.Name)
-			return nil, common.CloudUnreachableError{}
+			return nil, &common.CloudUnreachableError{}
 		}
 		// if the file is not in the cache and the cloud state is unknown, block access
 		if _, err := os.Stat(filepath.Join(fc.tmpPath, options.Name)); err != nil {
@@ -1289,6 +1295,7 @@ func (fc *FileCache) CreateFile(options internal.CreateFileOptions) (*handlemap.
 	}
 
 	// Open the file and grab a shared lock to prevent deletion by the cache policy.
+	oldSize := cachedSize(localPath)
 	f, err := fc.openCacheFile(
 		localPath,
 		os.O_RDWR|os.O_CREATE|os.O_TRUNC,
@@ -1302,6 +1309,7 @@ func (fc *FileCache) CreateFile(options internal.CreateFileOptions) (*handlemap.
 		)
 		return nil, err
 	}
+	fc.cacheSize.Add(-oldSize)
 	// The user might change permissions WHILE creating the file therefore we need to account for that
 	if runtime.GOOS != "windows" && options.Mode != common.DefaultFilePermissionBits {
 		fc.missedChmodList.LoadOrStore(options.Name, true)
@@ -1322,7 +1330,7 @@ func (fc *FileCache) CreateFile(options internal.CreateFileOptions) (*handlemap.
 
 	// If an empty file is created in cloud storage then there is no need to upload if FlushFile is called immediately after CreateFile.
 	if !fc.createEmptyFile {
-		fc.setHandleDirty(handle)
+		handle.SetDirty(fc.fileLocks)
 	}
 
 	// update state
@@ -1486,12 +1494,14 @@ func (fc *FileCache) openFileInternal(handle *handlemap.Handle, flock *common.Lo
 			return err
 		}
 
-		// Open a download handle
+		// Open a download handle (this truncates any existing cached copy)
+		oldSize := cachedSize(localPath)
 		downloadHandle, err := fc.openCacheFile(localPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR, fMode)
 		if err != nil {
 			log.Err("FileCache::openFileInternal : %s open dl handle failed [%v]", handle.Path, err)
 			return err
 		}
+		fc.cacheSize.Add(-oldSize)
 
 		// download
 		if attr != nil && !overwrite {
@@ -1518,6 +1528,9 @@ func (fc *FileCache) openFileInternal(handle *handlemap.Handle, flock *common.Lo
 
 		// Update the last download time of this file
 		flock.SetDownloadTime()
+		if info, statErr := downloadHandle.Stat(); statErr == nil {
+			fc.cacheSize.Add(info.Size())
+		}
 		downloadHandle.Close()
 		log.Debug("FileCache::openFileInternal : %s download complete", handle.Path)
 
@@ -1570,11 +1583,8 @@ func (fc *FileCache) openFileInternal(handle *handlemap.Handle, flock *common.Lo
 	}
 
 	if flags&os.O_TRUNC != 0 {
-		// handle is already locked by openFileInternal; avoid recursive lock in setHandleDirty.
-		if !handle.Dirty() {
-			handle.Flags.Set(handlemap.HandleFlagDirty)
-			fc.fileLocks.Get(handle.Path).IncDirty()
-		}
+		// handle is already locked
+		handle.SetDirtyLocked(fc.fileLocks)
 	}
 
 	inf, err := f.Stat()
@@ -1583,12 +1593,13 @@ func (fc *FileCache) openFileInternal(handle *handlemap.Handle, flock *common.Lo
 	}
 
 	handle.UnixFD = uint64(f.Fd())
+	handle.SetFileObject(f)
+	// libfuse reads the file object directly once the handle is marked Cached, so set it first
 	if !fc.offloadIO {
 		handle.Flags.Set(handlemap.HandleFlagCached)
 	}
 
 	log.Info("FileCache::openFileInternal : file=%s, fd=%d", handle.Path, f.Fd())
-	handle.SetFileObject(f)
 
 	//set boolean in isDownloadNeeded value to signal that the file has been downloaded
 	handle.RemoveValue("openFileOptions")
@@ -1619,7 +1630,7 @@ func (fc *FileCache) OpenFile(options internal.OpenFileOptions) (*handlemap.Hand
 	// block offline open calls when offline access is disabled
 	if !cloudConnected && !fc.offlineAccess {
 		log.Err("FileCache::OpenFile : %s Offline access is disabled", options.Name)
-		return nil, common.CloudUnreachableError{}
+		return nil, &common.CloudUnreachableError{}
 	}
 
 	// return err in case of authorization permission mismatch
@@ -1628,7 +1639,8 @@ func (fc *FileCache) OpenFile(options internal.OpenFileOptions) (*handlemap.Hand
 	}
 
 	// check cache size hard limit
-	if cloudAttr != nil && fc.exceedsHardLimit(int64(cloudAttr.Size), options.Name, "OpenFile") {
+	if cloudAttr != nil &&
+		fc.exceedsHardLimit(int64(cloudAttr.Size)-cachedSize(localPath), options.Name, "OpenFile") {
 		return nil, syscall.ENOSPC
 	}
 
@@ -1659,30 +1671,24 @@ func (fc *FileCache) OpenFile(options internal.OpenFileOptions) (*handlemap.Hand
 	return handle, nil
 }
 
-func (fc *FileCache) exceedsHardLimit(newSize int64, name string, requestType string) bool {
+// cachedSize returns the size of the cached file at localPath, or zero if there is none.
+func cachedSize(localPath string) int64 {
+	if info, err := os.Stat(localPath); err == nil && info.Mode().IsRegular() {
+		return info.Size()
+	}
+	return 0
+}
+
+// exceedsHardLimit reports whether growing the cache by additionalSpace bytes would break the hard limit.
+// It uses the tracked cache usage, so it is cheap enough to call on every write.
+func (fc *FileCache) exceedsHardLimit(additionalSpace int64, name string, requestType string) bool {
 	// this is only relevant if there is a hard limit
-	if fc.diskHighWaterMark == 0 {
-		return false
-	}
-	// how much is being added?
-	existingSize := int64(0)
-	if info, statErr := os.Stat(filepath.Join(fc.tmpPath, name)); statErr == nil {
-		existingSize = info.Size()
-	}
-	additionalSpace := newSize - existingSize
-	// don't check usage needlessly
-	if additionalSpace <= 0 {
-		return false
-	}
-	// get current total cache size
-	currSize, err := common.GetUsage(fc.tmpPath)
-	if err != nil {
-		log.Err("FileCache::exceedsHardLimit : failed to get current cache size [%v]", err)
+	if fc.diskHighWaterMark == 0 || additionalSpace <= 0 {
 		return false
 	}
 	// check if we are running out of space
 	// Add a buffer to the high water mark to account for any small discrepancies in usage calculations
-	if currSize+float64(additionalSpace) > (fc.diskHighWaterMark + 4096) {
+	if float64(fc.cacheSize.Used()+additionalSpace) > (fc.diskHighWaterMark + 4096) {
 		log.Err(
 			"FileCache::exceedsHardLimit : %s %s failed - cache size hard limit reached (%f MB)",
 			name,
@@ -1829,40 +1835,26 @@ func (fc *FileCache) releaseFileInternal(
 	// if file has not been interactively read or written to by end user, then there is no cached file to close.
 	_, noCachedHandle := options.Handle.GetValue("openFileOptions")
 
+	var err error
 	if !noCachedHandle {
 		// update the cache policy
 		_ = fc.FileUsed(options.Handle.Path)
-		// sync
-		if options.Handle.Dirty() {
-			// flush the local file
-			err := fc.flushFileLocal(options.Handle)
-			if err != nil {
-				return err
-			}
-			// upload
-			// flock is already locked
-			flushOptions := internal.FlushFileOptions{Handle: options.Handle, CloseInProgress: true}
-			err = fc.flushFileCloud(flushOptions)
-			if err != nil {
-				return err
-			}
-		}
-		// close
-		f := options.Handle.GetFileObject()
-		if f == nil {
-			log.Err("FileCache::releaseFileInternal : %s missing fd in handle", options.Handle.Path)
-			return syscall.EBADF
-		}
-		err := f.Close()
-		if err != nil {
-			log.Err(
-				"FileCache::releaseFileInternal : %s (%d) close failed [%v]",
+		// upload (flock is already locked)
+		flushOptions := internal.FlushFileOptions{Handle: options.Handle, CloseInProgress: true}
+		err = fc.flushFileCloud(flushOptions)
+		// the host owns capacity, so ENOSPC isn't retried behind its back
+		if err != nil && !errors.Is(err, syscall.ENOSPC) {
+			// the handle can't carry the retry past close, so the queue must (this also blocks eviction)
+			log.Warn(
+				"FileCache::releaseFileInternal : %s upload queued for retry",
 				options.Handle.Path,
-				int(f.Fd()),
-				err,
 			)
-			return err
+			fc.addPendingOp(options.Handle.Path, pendingFlags{})
 		}
+		// clears the flag if the upload failed, since the handle is going away
+		options.Handle.ClearDirty(fc.fileLocks)
+		// close the local file
+		err = errors.Join(err, options.Handle.GetFileObject().Close())
 	}
 
 	flock.Dec()
@@ -1872,7 +1864,7 @@ func (fc *FileCache) releaseFileInternal(
 		flock.LazyOpen = false
 	}
 
-	return nil
+	return err
 }
 
 // ReadInBuffer: Read the local file into a buffer
@@ -1903,10 +1895,8 @@ func (fc *FileCache) ReadInBuffer(options *internal.ReadInBufferOptions) (int, e
 
 	// Read and write operations are very frequent so updating cache policy for every read is a costly operation
 	// Update cache policy every 1K operations (includes both read and write) instead
-	options.Handle.Lock()
-	options.Handle.OptCnt++
-	options.Handle.Unlock()
-	if (options.Handle.OptCnt % defaultCacheUpdateCount) == 0 {
+	optCnt := options.Handle.OptCnt.Add(1)
+	if (optCnt % defaultCacheUpdateCount) == 0 {
 		_ = fc.FileUsed(options.Handle.Path)
 	}
 
@@ -1945,17 +1935,25 @@ func (fc *FileCache) WriteFile(options *internal.WriteFileOptions) (int, error) 
 		return 0, syscall.EBADF
 	}
 
-	newSize := options.Offset + int64(len(options.Data))
-	if fc.exceedsHardLimit(newSize, options.Handle.Path, "WriteFile") {
+	// how much will this write grow the file?
+	appending := options.Handle.Flags.IsSet(handlemap.HandleOpenedAppend)
+	oldSize := int64(0)
+	if info, statErr := f.Stat(); statErr == nil {
+		oldSize = info.Size()
+	}
+	writeOffset := options.Offset
+	if appending {
+		writeOffset = oldSize
+	}
+	growth := writeOffset + int64(len(options.Data)) - oldSize
+	if fc.exceedsHardLimit(growth, options.Handle.Path, "WriteFile") {
 		return 0, syscall.ENOSPC
 	}
 
 	// Read and write operations are very frequent so updating cache policy for every read is a costly operation
 	// Update cache policy every 1K operations (includes both read and write) instead
-	options.Handle.Lock()
-	options.Handle.OptCnt++
-	options.Handle.Unlock()
-	if (options.Handle.OptCnt % defaultCacheUpdateCount) == 0 {
+	optCnt := options.Handle.OptCnt.Add(1)
+	if (optCnt % defaultCacheUpdateCount) == 0 {
 		_ = fc.FileUsed(options.Handle.Path)
 	}
 
@@ -1963,15 +1961,20 @@ func (fc *FileCache) WriteFile(options *internal.WriteFileOptions) (int, error) 
 	// bytesWritten, err := syscall.Pwrite(options.Handle.FD(), options.Data, options.Offset)
 
 	var bytesWritten int
-	if options.Handle.Flags.IsSet(handlemap.HandleOpenedAppend) {
+	if appending {
 		bytesWritten, err = f.Write(options.Data)
 	} else {
 		bytesWritten, err = f.WriteAt(options.Data, options.Offset)
 	}
 
+	// Concurrent writes that extend the same file can count the growth twice. Reconciliation corrects such drift.
+	if grown := writeOffset + int64(bytesWritten) - oldSize; grown > 0 {
+		fc.cacheSize.Add(grown)
+	}
+
 	if err == nil {
 		// Mark the handle dirty so the file is written back to storage on FlushFile.
-		fc.setHandleDirty(options.Handle)
+		options.Handle.SetDirty(fc.fileLocks)
 	} else {
 		log.Err("FileCache::WriteFile : failed to write %s [%s]", options.Handle.Path, err.Error())
 	}
@@ -1981,12 +1984,13 @@ func (fc *FileCache) WriteFile(options *internal.WriteFileOptions) (int, error) 
 
 func (fc *FileCache) SyncFile(options internal.SyncFileOptions) error {
 	log.Trace("FileCache::SyncFile : handle=%d, path=%s", options.Handle.ID, options.Handle.Path)
-	err := fc.NextComponent().SyncFile(options)
-	if err == nil {
-		err = fc.FlushFile(internal.FlushFileOptions{Handle: options.Handle, CloseInProgress: true})
+	if f := options.Handle.GetFileObject(); f != nil {
+		if err := f.Sync(); err != nil {
+			log.Err("FileCache::SyncFile : %s local sync failed [%v]", options.Handle.Path, err)
+			return syscall.EIO
+		}
 	}
-
-	return err
+	return fc.FlushFile(internal.FlushFileOptions{Handle: options.Handle, CloseInProgress: true})
 }
 
 // in SyncDir we're not going to clear the file cache for now
@@ -2016,10 +2020,9 @@ func (fc *FileCache) FlushFile(options internal.FlushFileOptions) error {
 		return nil
 	}
 
-	// flush the local file
-	err := fc.flushFileLocal(options.Handle)
-	if err != nil {
-		return err
+	if options.Handle.GetFileObject() == nil {
+		log.Err("FileCache::FlushFile : %s couldn't find fd in handle", options.Handle.Path)
+		return syscall.EBADF
 	}
 
 	// If lazy write is enabled, stop here
@@ -2038,31 +2041,6 @@ func (fc *FileCache) FlushFile(options internal.FlushFileOptions) error {
 	flock.Lock()
 	defer flock.Unlock()
 	return fc.flushFileCloud(options)
-}
-
-// flush local file
-func (fc *FileCache) flushFileLocal(handle *handlemap.Handle) error {
-	//defer exectime.StatTimeCurrentBlock("FileCache::flushFileLocal")()
-	log.Trace("FileCache::flushFileLocal : %s handle=%d", handle.Path, handle.ID)
-
-	// ignore clean handles
-	if !handle.Dirty() {
-		return nil
-	}
-
-	// Flush all data to disk that has been buffered by the kernel.
-	f := handle.GetFileObject()
-	if f == nil {
-		log.Err("FileCache::flushFileLocal : %s couldn't find fd in handle", handle.Path)
-		return syscall.EBADF
-	}
-	err := fc.syncFile(f, handle.Path)
-	if err != nil {
-		log.Err("FileCache::flushFileLocal : %s sync failed [%v]", handle.Path, err)
-		return syscall.EIO
-	}
-
-	return nil
 }
 
 // file must be locked before calling this function
@@ -2088,13 +2066,13 @@ func (fc *FileCache) flushFileCloud(options internal.FlushFileOptions) error {
 
 	// decide whether to schedule the upload instead
 	select {
-	case <-fc.startScheduledUploads:
+	case <-fc.uploadWindow():
 		// upload now
 	default:
 		// schedule is inactive - push to pendingOps
 		log.Info("FileCache::flushFileCloud : %s upload deferred (scheduled)", options.Handle.Path)
 		fc.addPendingOp(options.Handle.Path, pendingFlags{})
-		fc.clearHandleDirty(options.Handle)
+		options.Handle.ClearDirty(fc.fileLocks)
 		return nil
 	}
 
@@ -2103,20 +2081,13 @@ func (fc *FileCache) flushFileCloud(options internal.FlushFileOptions) error {
 	// handle errors and update flags
 	switch {
 	case err == nil:
-		fc.clearHandleDirty(options.Handle)
+		options.Handle.ClearDirty(fc.fileLocks)
 		fc.pendingOps.Delete(options.Handle.Path)
-	case errors.Is(err, syscall.ENOSPC):
-		log.Err("FileCache::flushFileCloud : %s upload failed [%v]", options.Handle.Path, err)
 	case isOffline(err) && fc.offlineAccess:
 		log.Warn("FileCache::flushFileCloud : %s upload delayed (offline)", options.Handle.Path)
 		// add file to upload queue
 		fc.addPendingOp(options.Handle.Path, pendingFlags{})
 		err = nil
-	case fc.syncsPendingOps():
-		log.Err("FileCache::flushFileCloud : %s upload failed [%v]", options.Handle.Path, err)
-		// queue for retry, which also protects the cached data from eviction.
-		// the error is still returned - the caller must not assume the data is safe
-		fc.addPendingOp(options.Handle.Path, pendingFlags{})
 	default:
 		log.Err("FileCache::flushFileCloud : %s upload failed [%v]", options.Handle.Path, err)
 	}
@@ -2208,7 +2179,7 @@ func (fc *FileCache) GetAttr(options internal.GetAttrOptions) (*internal.ObjAttr
 	if flock.Count() > 0 && flock.DirtyCount() > 0 {
 		if info, err := os.Stat(localPath); err == nil && !info.IsDir() {
 			flock.RUnlock()
-			return newObjAttr(options.Name, info), nil
+			return internal.NewLocalObjAttr(options.Name, info), nil
 		}
 	}
 
@@ -2255,7 +2226,7 @@ func (fc *FileCache) GetAttr(options internal.GetAttrOptions) (*internal.ObjAttr
 	if localErr == nil {
 		if !inCloud { // Case 2 (only in local cache)
 			log.Debug("FileCache::GetAttr : serving %s attr from local cache", options.Name)
-			attrs = newObjAttr(options.Name, info)
+			attrs = internal.NewLocalObjAttr(options.Name, info)
 		} else if !info.IsDir() { // Case 3 (file in cloud storage and in local cache) so update the relevant attributes
 			// attrs is a pointer returned by NextComponent
 			// modifying attrs could corrupt cached directory listings
@@ -2273,32 +2244,6 @@ func (fc *FileCache) GetAttr(options internal.GetAttrOptions) (*internal.ObjAttr
 	}
 
 	return attrs, nil
-}
-
-// setter
-func (fc *FileCache) setHandleDirty(handle *handlemap.Handle) {
-	handle.Lock()
-	alreadyDirty := handle.Dirty()
-	if !alreadyDirty {
-		handle.Flags.Set(handlemap.HandleFlagDirty)
-	}
-	handle.Unlock()
-	if !alreadyDirty {
-		fc.fileLocks.Get(handle.Path).IncDirty()
-	}
-}
-
-// setter
-func (fc *FileCache) clearHandleDirty(handle *handlemap.Handle) {
-	handle.Lock()
-	wasDirty := handle.Dirty()
-	if wasDirty {
-		handle.Flags.Clear(handlemap.HandleFlagDirty)
-	}
-	handle.Unlock()
-	if wasDirty {
-		fc.fileLocks.Get(handle.Path).DecDirty()
-	}
 }
 
 // RenameFile: Invalidate the file in local cache.
@@ -2354,11 +2299,10 @@ func (fc *FileCache) renameLocalFile(
 	localSrcPath := filepath.Join(fc.tmpPath, srcName)
 	localDstPath := filepath.Join(fc.tmpPath, dstName)
 
-	if runtime.GOOS == "windows" {
-		if dstInfo, dstErr := os.Stat(localDstPath); dstErr == nil {
-			if !dstInfo.IsDir() && dstInfo.Mode().Perm()&0o200 == 0 {
-				fc.clearCacheFileReadOnly(localDstPath)
-			}
+	dstInfo, dstErr := os.Stat(localDstPath)
+	if runtime.GOOS == "windows" && dstErr == nil {
+		if !dstInfo.IsDir() && dstInfo.Mode().Perm()&0o200 == 0 {
+			fc.clearCacheFileReadOnly(localDstPath)
 		}
 	}
 
@@ -2370,6 +2314,10 @@ func (fc *FileCache) renameLocalFile(
 			localSrcPath,
 			localDstPath,
 		)
+		// the rename replaced any cached copy of dst
+		if dstErr == nil && dstInfo.Mode().IsRegular() {
+			fc.cacheSize.Add(-dstInfo.Size())
+		}
 		fc.policy.CacheValid(localDstPath)
 
 	case isNotExist(err):
@@ -2452,7 +2400,8 @@ func (fc *FileCache) renameOpenHandles(
 func (fc *FileCache) TruncateFile(options internal.TruncateFileOptions) error {
 	log.Trace("FileCache::TruncateFile : name=%s, size=%d", options.Name, options.NewSize)
 
-	if fc.exceedsHardLimit(options.NewSize, options.Name, "TruncateFile") {
+	localGrowth := options.NewSize - cachedSize(filepath.Join(fc.tmpPath, options.Name))
+	if fc.exceedsHardLimit(localGrowth, options.Name, "TruncateFile") {
 		return syscall.ENOSPC
 	}
 
@@ -2471,38 +2420,16 @@ func (fc *FileCache) TruncateFile(options internal.TruncateFileOptions) error {
 
 		f := options.Handle.GetFileObject()
 		if f == nil {
-			// Recover missing fd on valid handles by reopening the cached path.
-			// This avoids issues when truncate arrives before the handle has a live file object.
-			localPath := filepath.Join(fc.tmpPath, options.Name)
-			reopened, reopenErr := fc.openCacheFile(localPath, os.O_RDWR, fc.defaultPermission)
-			if reopenErr == nil {
-				options.Handle.UnixFD = uint64(reopened.Fd())
-				options.Handle.SetFileObject(reopened)
-				f = reopened
-			}
-		}
-
-		if f == nil {
-			log.Warn(
-				"FileCache::TruncateFile : missing fd in handle, fallback to path truncate %s",
-				options.Name,
-			)
-			options.Handle = nil
-		}
-	}
-
-	if options.Handle != nil {
-		f := options.Handle.GetFileObject()
-		if f == nil {
+			log.Err("FileCache::TruncateFile : %s missing fd in handle for", options.Name)
 			return syscall.EBADF
 		}
 
-		info, err := f.Stat()
-		if err == nil && info.Size() == options.NewSize {
+		info, statErr := f.Stat()
+		if statErr == nil && info.Size() == options.NewSize {
 			return nil
 		}
 
-		err = f.Truncate(options.NewSize)
+		err := f.Truncate(options.NewSize)
 		if err != nil {
 			log.Err(
 				"FileCache::TruncateFile : error truncating file %s [%s]",
@@ -2511,8 +2438,11 @@ func (fc *FileCache) TruncateFile(options internal.TruncateFileOptions) error {
 			)
 			return err
 		}
+		if statErr == nil {
+			fc.cacheSize.Add(options.NewSize - info.Size())
+		}
 
-		fc.setHandleDirty(options.Handle)
+		options.Handle.SetDirty(fc.fileLocks)
 
 		return nil
 	}
@@ -2577,7 +2507,9 @@ func (fc *FileCache) TruncateFile(options internal.TruncateFileOptions) error {
 					err,
 				)
 				return err
-			} else if offlineOkay {
+			}
+			fc.cacheSize.Add(options.NewSize - info.Size())
+			if offlineOkay {
 				fc.addPendingOp(options.Name, pendingFlags{})
 				log.Warn("FileCache::TruncateFile : %s operation queued (offline)", options.Name)
 			}

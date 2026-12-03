@@ -136,11 +136,33 @@ func (suite *sizeTrackerTestSuite) cleanupTest() {
 	os.RemoveAll(suite.loopback_storage_path)
 }
 
-// Tests the default configuration of attribute cache
+// Tests the default configuration
 func (suite *sizeTrackerTestSuite) TestDefault() {
+	suite.cleanupTest()
+	cfg := fmt.Sprintf("loopbackfs:\n  path: %s", suite.loopback_storage_path)
+	suite.setupTestHelper(cfg)
 	defer suite.cleanupTest()
 	suite.assert.Equal("size_tracker", suite.sizeTracker.Name())
+	suite.assert.Equal(defaultJournalName, suite.sizeTracker.mountSize.journalPath)
 	suite.assert.Equal(uint64(0), suite.sizeTracker.mountSize.GetSize())
+	suite.assert.EqualValues(common.DefaultCapacityMb, suite.sizeTracker.displayCapacityMb)
+	suite.assert.Zero(suite.sizeTracker.totalBucketCapacity)
+	suite.assert.False(suite.sizeTracker.hardLimitEnabled)
+}
+
+func (suite *sizeTrackerTestSuite) TestConfig() {
+	suite.cleanupTest()
+	cfg := fmt.Sprintf(
+		"libfuse:\n  display-capacity-mb: 1000\n\nloopbackfs:\n  path: %s\n\nsize_tracker:\n  journal-name: %s\n  bucket-capacity-fallback: 10000\n  hard-limit: true",
+		suite.loopback_storage_path,
+		journal_test_name,
+	)
+	suite.setupTestHelper(cfg)
+	defer suite.cleanupTest()
+	suite.assert.Equal(journal_test_name, suite.sizeTracker.mountSize.journalPath)
+	suite.assert.EqualValues(1000, suite.sizeTracker.displayCapacityMb)
+	suite.assert.EqualValues(10000*common.MbToBytes, suite.sizeTracker.totalBucketCapacity)
+	suite.assert.True(suite.sizeTracker.hardLimitEnabled)
 }
 
 func (suite *sizeTrackerTestSuite) TestDeleteDir() {
@@ -844,7 +866,11 @@ func (suite *sizeTrackerTestSuite) TestStatFS() {
 	suite.assert.NoError(err)
 	suite.assert.NotEqual(&common.Statfs_t{}, stat)
 
-	suite.assert.Equal(uint64(len(data)/4096), stat.Blocks)
+	expectedSizeBlocks := common.DefaultCapacityMb * common.MbToBytes / uint64(blockSize)
+	expectedUsedBlocks := uint64(len(data)) / uint64(blockSize)
+	suite.assert.Equal(expectedSizeBlocks, stat.Blocks)
+	suite.assert.Equal(expectedSizeBlocks-expectedUsedBlocks, stat.Bavail)
+	suite.assert.Equal(expectedSizeBlocks-expectedUsedBlocks, stat.Bfree)
 	suite.assert.Equal(int64(4096), stat.Bsize)
 	suite.assert.Equal(int64(4096), stat.Frsize)
 	suite.assert.Equal(uint64(255), stat.Namemax)
@@ -860,10 +886,43 @@ func (suite *sizeTrackerTestSuite) TestStatFSNoWrites() {
 	stat, ret, err := suite.sizeTracker.StatFs()
 	suite.assert.True(ret)
 	suite.assert.NoError(err)
-	suite.assert.Equal(uint64(0), stat.Blocks)
-	suite.assert.Equal(int64(4096), stat.Bsize)
-	suite.assert.Equal(uint64(0), stat.Bavail)
-	suite.assert.Equal(uint64(0), stat.Bfree)
+	suite.assert.EqualValues(common.DefaultCapacityMb*common.MbToBytes/4096, stat.Blocks)
+	suite.assert.EqualValues(4096, stat.Bsize)
+	suite.assert.EqualValues(common.DefaultCapacityMb*common.MbToBytes/4096, stat.Bavail)
+	suite.assert.EqualValues(common.DefaultCapacityMb*common.MbToBytes/4096, stat.Bfree)
+}
+
+func (suite *sizeTrackerTestSuite) TestConfigureDisplayCapacityExceedsBucketCapacity() {
+	suite.cleanupTest()
+
+	cfg := fmt.Sprintf(
+		"libfuse:\n  display-capacity-mb: 11\nsize_tracker:\n  journal-name: %s\n  bucket-capacity-fallback: 10",
+		journal_test_name,
+	)
+	_ = config.ReadConfigFromReader(strings.NewReader(cfg))
+
+	st := NewSizeTrackerComponent()
+	suite.assert.ErrorContains(
+		st.Configure(true),
+		"cannot be less than libfuse.display-capacity-mb",
+	)
+}
+
+func (suite *sizeTrackerTestSuite) TestStatFsUnsetDisplayCapacityUsesBucketFallback() {
+	suite.cleanupTest()
+
+	cfg := fmt.Sprintf(
+		"loopbackfs:\n  path: %s\n\nsize_tracker:\n  journal-name: %s\n  bucket-capacity-fallback: 10",
+		suite.loopback_storage_path,
+		journal_test_name,
+	)
+	suite.setupTestHelper(cfg)
+	defer suite.cleanupTest()
+
+	stat, ret, err := suite.sizeTracker.StatFs()
+	suite.assert.True(ret)
+	suite.assert.NoError(err)
+	suite.assert.Equal(10*common.MbToBytes/uint64(blockSize), stat.Blocks)
 }
 
 // In order for 'go test' to run this suite, we need to create

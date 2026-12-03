@@ -73,7 +73,7 @@ type Handle struct {
 	Size     int64    // Size of the file being handled here
 	Mtime    time.Time
 	UnixFD   uint64          // Unix FD created by create/open syscall
-	OptCnt   uint64          // Number of operations done on this file
+	OptCnt   atomic.Uint64   // Number of operations done on this file
 	Flags    common.BitMap64 // Various states of the file
 	Path     string          // Always holds path relative to mount dir, same as object name (uses common.JoinUnixFilepath)
 	values   map[string]any  // Map to hold other info if application wants to store
@@ -85,7 +85,6 @@ func NewHandle(path string) *Handle {
 		Path:     path,
 		Size:     0,
 		Flags:    0,
-		OptCnt:   0,
 		values:   make(map[string]any),
 		CacheObj: nil,
 		FObj:     nil,
@@ -96,6 +95,42 @@ func NewHandle(path string) *Handle {
 // Dirty : Handle is dirty or not
 func (handle *Handle) Dirty() bool {
 	return handle.Flags.IsSet(HandleFlagDirty)
+}
+
+// SetDirtyLocked marks the handle dirty and increments the dirty-handle count while its lock is already held.
+func (handle *Handle) SetDirtyLocked(fileLocks *common.LockMap) {
+	if !handle.Dirty() {
+		handle.Flags.Set(HandleFlagDirty)
+		fileLocks.Get(handle.Path).IncDirty()
+	}
+}
+
+// SetDirty marks the handle dirty and increments the dirty-handle count
+func (handle *Handle) SetDirty(fileLocks *common.LockMap) {
+	path := ""
+	handle.Lock()
+	if !handle.Dirty() {
+		handle.Flags.Set(HandleFlagDirty)
+		path = handle.Path
+	}
+	handle.Unlock()
+	if path != "" {
+		fileLocks.Get(path).IncDirty()
+	}
+}
+
+// ClearDirty clears the handle's dirty flag and decrements the dirty-handle count
+func (handle *Handle) ClearDirty(fileLocks *common.LockMap) {
+	path := ""
+	handle.Lock()
+	if handle.Dirty() {
+		handle.Flags.Clear(HandleFlagDirty)
+		path = handle.Path
+	}
+	handle.Unlock()
+	if path != "" {
+		fileLocks.Get(path).DecDirty()
+	}
 }
 
 // Cached : File is cached on local disk or not

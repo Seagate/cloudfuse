@@ -36,9 +36,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -50,7 +48,6 @@ import (
 	"github.com/Seagate/cloudfuse/internal/stats_manager"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/aws/middleware"
 	awsHttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -59,7 +56,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
-	smithyHttp "github.com/aws/smithy-go/transport/http"
 )
 
 const (
@@ -136,25 +132,7 @@ func (cl *Client) Configure(cfg Config) error {
 		}
 	}
 
-	var err error
-	if cl.Config.AuthConfig.Region == "" {
-		region, exists := os.LookupEnv("AWS_REGION")
-		if !exists {
-			cl.Config.AuthConfig.Region, err = getRegionFromEndpoint(cl.Config.AuthConfig.Endpoint)
-			if err != nil {
-				cl.Config.AuthConfig.Region = defaultRegion
-			}
-		} else {
-			cl.Config.AuthConfig.Region = region
-		}
-	}
-
-	if cl.Config.AuthConfig.Endpoint == "" {
-		cl.Config.AuthConfig.Endpoint = fmt.Sprintf(
-			"https://s3.%s.sv15.lyve.seagate.com",
-			cl.Config.AuthConfig.Region,
-		)
-	}
+	cl.setRegion()
 
 	ctx := context.Background()
 
@@ -184,37 +162,42 @@ func (cl *Client) Configure(cfg Config) error {
 	}
 
 	// Create an Amazon S3 service client
-	if cl.Config.usePathStyle {
-		cl.AwsS3Client = s3.NewFromConfig(defaultConfig, func(o *s3.Options) {
-			o.UsePathStyle = true
+	cl.AwsS3Client = s3.NewFromConfig(defaultConfig, func(o *s3.Options) {
+		o.UsePathStyle = cl.Config.usePathStyle
+		// Without an endpoint, the SDK resolves one (AWS_ENDPOINT_URL, shared config, or AWS)
+		if cl.Config.AuthConfig.Endpoint != "" {
 			o.BaseEndpoint = aws.String(cl.Config.AuthConfig.Endpoint)
-			o.DisableLogOutputChecksumValidationSkipped = true // Disable warning messages
-		})
-	} else {
-		cl.AwsS3Client = s3.NewFromConfig(defaultConfig, func(o *s3.Options) {
-			o.BaseEndpoint = aws.String(cl.Config.AuthConfig.Endpoint)
-			o.DisableLogOutputChecksumValidationSkipped = true // Disable warning messages
-		})
-	}
+		}
+		o.DisableLogOutputChecksumValidationSkipped = true // Disable warning messages
+	})
+
+	// Create transfermanager client for uploads and downloads
+	cl.transferManager = transfermanager.New(cl.AwsS3Client, func(o *transfermanager.Options) {
+		o.PartSizeBytes = cl.Config.partSize
+		o.Concurrency = cl.Config.concurrency
+		o.MultipartUploadThreshold = cl.Config.uploadCutoff
+		o.ChecksumAlgorithm = tmtypes.ChecksumAlgorithm(cl.Config.checksumAlgorithm)
+	})
 
 	// ListBuckets here to test connection to S3 backend
-	bucketList, err := cl.ListBuckets(ctx)
+	listCtx, cancelList := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelList()
+	bucketList, err := cl.ListBuckets(listCtx)
 	if err != nil {
 		log.Err("Client::Configure : listing buckets failed. Here's why: %v", err)
-
+		pErr := parseS3Err(err, "Configure ListBuckets")
+		if cl.Config.startOffline && errors.Is(pErr, &common.CloudUnreachableError{}) {
+			return pErr
+		}
 		if _, ok := errors.AsType[*smithy.OperationError](err); ok {
 			if re, ok := errors.AsType[*awsHttp.ResponseError](err); ok {
 				// Endpoint is invalid or could not connect to endpoint
 				if re.HTTPStatusCode() == http.StatusMovedPermanently || re.HTTPStatusCode() == 0 {
-					log.Err(
-						"Client::Configure : Error trying to connect to endpoint. Invalid endpoint. : %v",
-						err,
-					)
+					log.Err("Client::Configure : Invalid endpoint [%v]", err)
 					return errInvalidEndpoint
 				}
 			}
 		}
-
 		if ae, ok := errors.AsType[smithy.APIError](err); ok {
 			// If error is forbidden, then credentials were incorrect
 			if ae.ErrorCode() == "Forbidden" || ae.ErrorCode() == "AccessDenied" {
@@ -228,6 +211,8 @@ func (cl *Client) Configure(cfg Config) error {
 		}
 		return err
 	}
+	// OFFLINE STARTUP CUTOFF
+	// code below only runs when not starting offline
 
 	// if no bucket-name was set, default to the first authorized bucket in the list
 	if cl.Config.AuthConfig.BucketName == "" {
@@ -239,15 +224,15 @@ func (cl *Client) Configure(cfg Config) error {
 			log.Err("Client::Configure : Error no authorized bucket exists in account: %v", err)
 			return errNoBucketInAccount
 		case 1:
-			cl.Config.AuthConfig.BucketName = bucketList[0]
+			cl.Config.AuthConfig.BucketName = authorizedBucketList[0]
 			log.Warn(
 				"Client::Configure : Bucket defaulted to the only authorized one: %s",
 				cl.Config.AuthConfig.BucketName,
 			)
 		default:
 			// multiple authorized buckets were found, choose the first one, alphabetically
-			slices.Sort(bucketList)
-			cl.Config.AuthConfig.BucketName = bucketList[0]
+			slices.Sort(authorizedBucketList)
+			cl.Config.AuthConfig.BucketName = authorizedBucketList[0]
 			log.Warn(
 				"Client::Configure : Bucket defaulted to the first authorized one, alphabetically: %s",
 				cl.Config.AuthConfig.BucketName,
@@ -273,14 +258,6 @@ func (cl *Client) Configure(cfg Config) error {
 		log.Err("Client::Configure : listing objects failed. Here's why: %v", err)
 		return err
 	}
-
-	// Create transfermanager client for uploads and downloads
-	cl.transferManager = transfermanager.New(cl.AwsS3Client, func(o *transfermanager.Options) {
-		o.PartSizeBytes = cl.Config.partSize
-		o.Concurrency = cl.Config.concurrency
-		o.MultipartUploadThreshold = cl.Config.uploadCutoff
-		o.ChecksumAlgorithm = tmtypes.ChecksumAlgorithm(cl.Config.checksumAlgorithm)
-	})
 
 	return nil
 }
@@ -325,6 +302,22 @@ func (cl *Client) filterAuthorizedBuckets(
 		authorizedBucketList = append(authorizedBucketList, bucketName)
 	}
 	return authorizedBucketList
+}
+
+// setRegion fills in a missing region (AWS_REGION, then endpoint, then default).
+func (cl *Client) setRegion() {
+	if cl.Config.AuthConfig.Region == "" {
+		region, exists := os.LookupEnv("AWS_REGION")
+		if !exists {
+			var err error
+			cl.Config.AuthConfig.Region, err = getRegionFromEndpoint(cl.Config.AuthConfig.Endpoint)
+			if err != nil {
+				cl.Config.AuthConfig.Region = defaultRegion
+			}
+		} else {
+			cl.Config.AuthConfig.Region = region
+		}
+	}
 }
 
 func getRegionFromEndpoint(endpoint string) (string, error) {
@@ -484,7 +477,15 @@ func (cl *Client) RenameFile(
 ) error {
 	log.Trace("Client::RenameFile : %s -> %s", source, target)
 
-	err := cl.renameObject(
+	isDir, err := cl.directoryExistsForTarget(ctx, target)
+	if err != nil {
+		return err
+	}
+	if isDir {
+		return syscall.EISDIR
+	}
+
+	err = cl.renameObject(
 		ctx,
 		renameObjectOptions{source: source, target: target, isSymLink: isSymLink},
 	)
@@ -498,6 +499,22 @@ func (cl *Client) RenameFile(
 	}
 
 	return err
+}
+
+func (cl *Client) directoryExistsForTarget(ctx context.Context, name string) (bool, error) {
+	dirName := internal.ExtendDirName(name)
+	if dirName == "/" {
+		return true, nil
+	}
+
+	_, err := cl.getDirectoryAttr(ctx, dirName)
+	if err == nil {
+		return true, nil
+	}
+	if err == syscall.ENOENT {
+		return false, nil
+	}
+	return false, err
 }
 
 // RenameDirectory : Rename the directory
@@ -577,6 +594,9 @@ func (cl *Client) GetAttr(ctx context.Context, name string) (*internal.ObjAttr, 
 	log.Trace("Client::GetAttr : name %s", name)
 	explicitDirLookup := strings.HasSuffix(name, "/")
 	dirName := internal.ExtendDirName(name)
+	if dirName == "/" {
+		return internal.CreateObjAttrDir(dirName), nil
+	}
 
 	// first let's suppose the caller is looking for a file
 	// so if this was called with a trailing slash, don't look for an object
@@ -587,14 +607,11 @@ func (cl *Client) GetAttr(ctx context.Context, name string) (*internal.ObjAttr, 
 		}
 		if err != syscall.ENOENT {
 			log.Err("Client::GetAttr : Failed to getFileAttr(%s). Here's why: %v", name, err)
-		} else if !shouldProbeDirMarker(dirName, explicitDirLookup) {
-			// For obvious file-like names, skip expensive directory probing on miss-heavy paths.
-			return nil, syscall.ENOENT
 		}
 	}
 
 	// now search for that as a directory
-	return cl.getDirectoryAttr(ctx, dirName, explicitDirLookup)
+	return cl.getDirectoryAttr(ctx, dirName)
 }
 
 // Get attributes for the given file path.
@@ -611,81 +628,49 @@ func (cl *Client) getFileAttr(ctx context.Context, name string) (*internal.ObjAt
 	return object, err
 }
 
-func (cl *Client) getDirectoryAttr(
-	ctx context.Context,
-	dirName string,
-	explicitDirLookup bool,
-) (*internal.ObjAttr, error) {
+func (cl *Client) getDirectoryAttr(ctx context.Context, dirName string) (*internal.ObjAttr, error) {
 	log.Trace("Client::getDirectoryAttr : name %s", dirName)
-
-	// When directory markers are enabled, check for the marker first via
-	// HeadObject (cheap, single-key lookup) before falling back to a List.
-	if cl.Config.enableDirMarker && shouldProbeDirMarker(dirName, explicitDirLookup) {
-		headAttr, headErr := cl.headObject(ctx, dirName, false, true)
-		if headErr == nil {
-			return headAttr, nil
+	if cl.Config.enableDirMarker {
+		attr, err := cl.getDirMarkerAttr(ctx, dirName)
+		if err == nil {
+			return attr, nil
 		}
-		if headErr != syscall.ENOENT {
-			log.Err(
-				"Client::getDirectoryAttr : HeadObject(%s) failed. Here's why: %v",
-				dirName,
-				headErr,
-			)
-			return nil, headErr
+		if err != syscall.ENOENT {
+			return nil, err
+		}
+		// Markers are mandatory, so a missing marker means no directory.
+		if cl.Config.requireDirMarkers {
+			log.Err("Client::getDirectoryAttr : marker not found: %s", dirName)
+			return nil, syscall.ENOENT
 		}
 	}
 
-	// Either directory markers are disabled, there is no marker, or the name
-	// was skipped by shouldProbeDirMarker. Fall back to listing objects under
-	// the prefix to detect a non-empty directory.
+	// No marker, so fall back to looking for objects under the prefix.
 	objects, _, listErr := cl.List(ctx, dirName, nil, 1)
 	if listErr != nil {
 		log.Err("Client::getDirectoryAttr : List(%s) failed. Here's why: %v", dirName, listErr)
 		return nil, listErr
 	}
 	if len(objects) > 0 {
-		// create and return an objAttr for the directory
-		attr := internal.CreateObjAttrDir(dirName)
-		return attr, nil
+		return internal.CreateObjAttrDir(dirName), nil
 	}
 
-	// directory not found in bucket
 	log.Err("Client::getDirectoryAttr : not found: %s", dirName)
 	return nil, syscall.ENOENT
 }
 
-var knownFileLikeExtensions = map[string]struct{}{
-	".tmp":  {},
-	".ini":  {},
-	".inf":  {},
-	".db":   {},
-	".guid": {},
-	".nxdb": {},
-	".mkv":  {},
-	".mp4":  {},
-	".avi":  {},
-	".mov":  {},
-	".txt":  {},
-	".doc":  {},
-	".docx": {},
-	".xls":  {},
-	".xlsx": {},
-	".ppt":  {},
-	".pptx": {},
-}
-
-func shouldProbeDirMarker(dirName string, explicitDirLookup bool) bool {
-	if explicitDirLookup {
-		return true
+// Get attributes for the directory marker object of the given directory.
+// Return ENOENT if the marker does not exist.
+func (cl *Client) getDirMarkerAttr(ctx context.Context, dirName string) (*internal.ObjAttr, error) {
+	headAttr, headErr := cl.headObject(ctx, dirName, false, true)
+	if headErr != nil && headErr != syscall.ENOENT {
+		log.Err(
+			"Client::getDirMarkerAttr : HeadObject(%s) failed. Here's why: %v",
+			dirName,
+			headErr,
+		)
 	}
-	trimmed := internal.TruncateDirName(dirName)
-	base := strings.ToLower(path.Base(trimmed))
-	ext := strings.ToLower(path.Ext(base))
-	if ext == "" {
-		return true
-	}
-	_, isFileLike := knownFileLikeExtensions[ext]
-	return !isFileLike
+	return headAttr, headErr
 }
 
 // Download object data to a file handle.
@@ -1445,35 +1430,6 @@ func (cl *Client) combineSmallBlocks(
 		}
 	}
 	return newBlockList, nil
-}
-
-func (cl *Client) GetUsedSize(ctx context.Context) (uint64, error) {
-	headBucketOutput, err := cl.headBucket(ctx, cl.Config.AuthConfig.BucketName)
-	if err != nil {
-		return 0, err
-	}
-
-	response, ok := middleware.GetRawResponse(headBucketOutput.ResultMetadata).(*smithyHttp.Response)
-	if !ok || response == nil {
-		return 0, fmt.Errorf("failed GetRawResponse from HeadBucketOutput")
-	}
-
-	headerValue, ok := response.Header["X-Rstor-Size"]
-	if !ok {
-		headerValue, ok = response.Header["X-Lyve-Size"]
-	}
-	if !ok || len(headerValue) == 0 {
-		return 0, fmt.Errorf(
-			"HeadBucket response has no size header (is the endpoint not Lyve Cloud?)",
-		)
-	}
-
-	bucketSizeBytes, err := strconv.ParseUint(headerValue[0], 10, 64)
-	if err != nil {
-		return 0, err
-	}
-
-	return bucketSizeBytes, nil
 }
 
 func (cl *Client) GetCommittedBlockList(

@@ -158,7 +158,7 @@ func testStatFsNotPopulated(suite *libfuseTestSuite) {
 	suite.assert.NotZero(buf.Namemax)
 }
 
-func testStatFsCloudStorageCapacity(suite *libfuseTestSuite) {
+func testStatFsPopulatedPassThrough(suite *libfuseTestSuite) {
 	defer suite.cleanupTest()
 	path := "/"
 
@@ -179,33 +179,7 @@ func testStatFsCloudStorageCapacity(suite *libfuseTestSuite) {
 	ret := cfuseFS.Statfs(path, buf)
 
 	suite.assert.Equal(0, ret)
-	suite.assert.Equal(uint64(1024), buf.Blocks)
-	suite.assert.Equal(uint64(1014), buf.Bavail)
-	suite.assert.Equal(uint64(1014), buf.Bfree)
-}
-
-func testStatFsCloudStorageCapacityUsedExceedsDisplay(suite *libfuseTestSuite) {
-	defer suite.cleanupTest()
-	path := "/"
-
-	fuseFS.displayCapacityMb = 1
-	attr := &common.Statfs_t{
-		Frsize:  1,
-		Blocks:  5000,
-		Bavail:  0,
-		Bfree:   0,
-		Bsize:   1024,
-		Files:   6,
-		Ffree:   7,
-		Namemax: 255,
-	}
-	suite.mock.EXPECT().StatFs().Return(attr, true, nil)
-
-	buf := &fuse.Statfs_t{}
-	ret := cfuseFS.Statfs(path, buf)
-
-	suite.assert.Equal(0, ret)
-	suite.assert.Equal(uint64(5000), buf.Blocks)
+	suite.assert.Equal(uint64(10), buf.Blocks)
 	suite.assert.Equal(uint64(0), buf.Bavail)
 	suite.assert.Equal(uint64(0), buf.Bfree)
 }
@@ -356,6 +330,12 @@ func testFuseErrnoFromError(suite *libfuseTestSuite) {
 		{err: syscall.EEXIST, expected: -fuse.EEXIST},
 		{err: fs.ErrExist, expected: -fuse.EEXIST},
 		{err: os.ErrExist, expected: -fuse.EEXIST},
+		{err: syscall.EBADF, expected: -fuse.EBADF},
+		{err: syscall.ENOSPC, expected: -fuse.ENOSPC},
+		{err: fmt.Errorf("upload: %w", syscall.ENOSPC), expected: -fuse.ENOSPC},
+		{err: os.ErrInvalid, expected: -fuse.EBADF},
+		{err: (*os.File)(nil).Close(), expected: -fuse.EBADF},
+		{err: &fs.PathError{Op: "close", Err: os.ErrClosed}, expected: -fuse.EBADF},
 		{err: syscall.EIO, expected: -fuse.EIO},
 		{err: errors.New("boom"), expected: -fuse.EIO},
 	}
