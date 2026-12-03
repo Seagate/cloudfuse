@@ -130,13 +130,13 @@ func GetDiskUsageFromStatfs(path string) (float64, float64, error) {
 	var availableSpace uint64
 	if currentUID == 0 {
 		// Sudo  has mounted
-		availableSpace = stat.Bfree * uint64(stat.Frsize)
+		availableSpace = stat.Bfree * uint64(stat.Bsize)
 	} else {
 		// non Sudo has mounted
-		availableSpace = stat.Bavail * uint64(stat.Frsize)
+		availableSpace = stat.Bavail * uint64(stat.Bsize)
 	}
 
-	totalSpace := stat.Blocks * uint64(stat.Frsize)
+	totalSpace := stat.Blocks * uint64(stat.Bsize)
 	usedSpace := float64(totalSpace - availableSpace)
 	return usedSpace, float64(usedSpace) / float64(totalSpace) * 100, nil
 }
