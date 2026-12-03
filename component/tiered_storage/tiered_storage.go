@@ -1485,7 +1485,9 @@ func (c *TieredStorage) renameOpenHandles(
 }
 
 func (c *TieredStorage) SyncDir(options internal.SyncDirOptions) error {
-	return c.NextComponent().SyncDir(options)
+	// directory durability is already guaranteed by the local filesystem
+	// passing this down to the attribute cache will only weaken availability
+	return nil
 }
 
 // CreateLink creates a local-only symlink.
