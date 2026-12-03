@@ -145,6 +145,7 @@ func processCommand(out io.Writer, errOut io.Writer) error {
 		FileCount:   options.Logging.LogFileCount,
 		Level:       logLevel,
 		TimeTracker: options.Logging.TimeTracker,
+		LogCompress: options.Logging.LogCompress,
 	})
 
 	if err != nil {
