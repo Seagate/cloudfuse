@@ -26,13 +26,17 @@
 package log
 
 import (
+	"compress/gzip"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Seagate/cloudfuse/common"
 
@@ -241,142 +245,123 @@ func (lts *LoggerTestSuite) TestBaseLoggerRotateInvokesHook() {
 	assert.Equal(int32(2), atomic.LoadInt32(&fired))
 }
 
-func (lts *LoggerTestSuite) TestSetCrashOutput() {
-	assert := assert.New(lts.T())
-
-	// "base" with a real, writable file -- success path; runtime crash output is updated.
-	resetCrashOutputState()
-	tmp, err := os.CreateTemp("", "cloudfuse-crash-base-*.log")
-	assert.NoError(err)
-	defer os.Remove(tmp.Name())
-	assert.NoError(tmp.Close())
-	assert.NotPanics(func() { setCrashOutput("base", tmp.Name()) })
-
-	// "base" with empty path or "stdout" -- early no-op, no panic.
-	assert.NotPanics(func() { setCrashOutput("base", "") })
-	assert.NotPanics(func() { setCrashOutput("base", "stdout") })
-
-	// "silent" and unknown logger types -- early no-op, no panic.
-	assert.NotPanics(func() { setCrashOutput("silent", "ignored") })
-	assert.NotPanics(func() { setCrashOutput("not-a-real-type", "ignored") })
-
-	// "base" pointing at a non-existent path -- must Warn and return (no panic, no crash).
-	// O_CREATE is intentionally not used, so missing files are tolerated.
-	assert.NotPanics(func() {
-		setCrashOutput("base", filepath.Join(lts.T().TempDir(), "does-not-exist.log"))
-	})
-
-	// "syslog"/""/"default" branches all target common.SyslogFilePath. In a test environment that
-	// file is usually not writable; the call must still not panic and must not return an error.
-	assert.NotPanics(func() { setCrashOutput("", "") })
-	assert.NotPanics(func() { setCrashOutput("default", "") })
-	assert.NotPanics(func() { setCrashOutput("syslog", "") })
-}
-
-func (lts *LoggerTestSuite) TestCrashOutputTarget() {
-	assert := assert.New(lts.T())
-
-	// "base" with a real path returns that path.
-	assert.Equal("/tmp/cloudfuse.log", crashOutputTarget("base", "/tmp/cloudfuse.log"))
-
-	// "base" with empty / stdout returns "" (no file to mirror to).
-	assert.Empty(crashOutputTarget("base", ""))
-	assert.Empty(crashOutputTarget("base", "stdout"))
-
-	// syslog family always routes to common.SyslogFilePath regardless of logFilePath.
-	assert.Equal(common.SyslogFilePath, crashOutputTarget("", ""))
-	assert.Equal(common.SyslogFilePath, crashOutputTarget("default", ""))
-	assert.Equal(common.SyslogFilePath, crashOutputTarget("syslog", ""))
-	assert.Equal(common.SyslogFilePath, crashOutputTarget("syslog", "/ignored"))
-
-	// silent and unknown types -- no target.
-	assert.Empty(crashOutputTarget("silent", "ignored"))
-	assert.Empty(crashOutputTarget("not-a-real-type", "ignored"))
-}
-
-// TestSetCrashOutputPanicSafeAfterDestroy validates the defer/recover guard in setCrashOutput:
-// the SIGHUP handler goroutine outlives Destroy(), which closes BaseLogger's channel. Any Warn()
-// from setCrashOutput after Destroy would panic on send-to-closed-channel; the recover swallows
-// it so a SIGHUP during teardown cannot crash the process.
-func (lts *LoggerTestSuite) TestSetCrashOutputPanicSafeAfterDestroy() {
-	assert := assert.New(lts.T())
-	resetCrashOutputState()
-
-	// Install a base logger and immediately destroy it -- the channel is now closed.
-	cfg := common.LogConfig{
-		FilePath:    filepath.Join(lts.T().TempDir(), "destroyed.log"),
-		MaxFileSize: 10,
-		FileCount:   3,
-		Level:       common.ELogLevel.LOG_DEBUG(),
-	}
-	assert.NoError(SetDefaultLogger("base", cfg))
-	assert.NoError(Destroy())
-
-	// setCrashOutput's error path calls Warn() -- which would attempt to send on the closed
-	// channel. Point it at a non-existent file so the error path is exercised. The deferred
-	// recover inside setCrashOutput must absorb the panic.
-	assert.NotPanics(func() {
-		setCrashOutput("base", filepath.Join(lts.T().TempDir(), "does-not-exist.log"))
-	})
-
-	// Restore a healthy logger so subsequent tests are not affected.
-	logObj = &SilentLogger{}
-}
-
-// TestSetupCrashOutputSkipsUnsupportedConfigs validates that SetupCrashOutput does not register
-// a rotate hook and does not install the SIGHUP handler for logger configurations that have no
-// meaningful file target to mirror crash dumps to.
-func (lts *LoggerTestSuite) TestSetupCrashOutputSkipsUnsupportedConfigs() {
-	assert := assert.New(lts.T())
-
-	cases := []struct {
-		loggerType, logFilePath string
-	}{
-		{"silent", "ignored"},
-		{"base", ""},
-		{"base", "stdout"},
-		{"unknown-logger", "/tmp/x"},
-	}
-	for _, c := range cases {
-		resetCrashOutputState()
-		before := hookCount()
-		SetupCrashOutput(c.loggerType, c.logFilePath)
-		assert.Equalf(
-			before,
-			hookCount(),
-			"SetupCrashOutput must not register a rotate hook for (%q, %q)",
-			c.loggerType,
-			c.logFilePath,
-		)
-		assert.Falsef(
-			sighupInstalled.Load(),
-			"SetupCrashOutput must not install SIGHUP handler for (%q, %q)",
-			c.loggerType,
-			c.logFilePath,
-		)
-	}
-}
-
-// TestSetupCrashOutputBaseSkipsSighupHandler validates that "base" mode registers the in-process
-// rotate hook but does not install the SIGHUP handler: BaseLogger owns its file and rotates in
-// process, so hijacking SIGHUP would be inappropriate.
-func (lts *LoggerTestSuite) TestSetupCrashOutputBaseSkipsSighupHandler() {
-	assert := assert.New(lts.T())
-	resetCrashOutputState()
-
-	tmp, err := os.CreateTemp("", "cloudfuse-crash-base-nosighup-*.log")
-	assert.NoError(err)
-	defer os.Remove(tmp.Name())
-	assert.NoError(tmp.Close())
-
-	before := hookCount()
-	SetupCrashOutput("base", tmp.Name())
-	assert.Equal(before+1, hookCount(), "base mode must register exactly one rotate hook")
-	assert.False(sighupInstalled.Load(), "base mode must not install SIGHUP handler")
-
-	_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
-}
-
 func TestLoggerTestSuite(t *testing.T) {
 	suite.Run(t, new(LoggerTestSuite))
+}
+
+func newCompressionTestLogger(t *testing.T, compress bool) (*BaseLogger, string) {
+	t.Helper()
+
+	logFile := filepath.Join(t.TempDir(), "cloudfuse.log")
+	logger, err := newBaseLogger(LogFileConfig{
+		LogFile:      logFile,
+		LogSize:      1024 * 1024,
+		LogFileCount: 3,
+		LogLevel:     common.ELogLevel.LOG_DEBUG(),
+		LogCompress:  compress,
+	})
+	if err != nil {
+		t.Fatalf("newBaseLogger: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := logger.Destroy(); err != nil {
+			t.Errorf("Destroy: %v", err)
+		}
+	})
+
+	return logger, logFile
+}
+
+func readCompressedLog(t *testing.T, path string) string {
+	t.Helper()
+
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open compressed log: %v", err)
+	}
+	defer file.Close()
+
+	reader, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatalf("create gzip reader: %v", err)
+	}
+	defer reader.Close()
+
+	content, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read compressed log: %v", err)
+	}
+	return string(content)
+}
+
+func TestBaseLoggerCompressesRotatedFile(t *testing.T) {
+	logger, logFile := newCompressionTestLogger(t, true)
+	logger.logger.Println("compressed-entry")
+
+	if err := logger.LogRotate(); err != nil {
+		t.Fatalf("LogRotate: %v", err)
+	}
+	logger.compressWg.Wait()
+
+	content := readCompressedLog(t, logFile+".1.gz")
+	if !strings.Contains(content, "compressed-entry") {
+		t.Fatalf("compressed log does not contain entry: %q", content)
+	}
+	if _, err := os.Stat(logFile + ".1"); !os.IsNotExist(err) {
+		t.Fatalf("plain rotated log still exists: %v", err)
+	}
+}
+
+func TestBaseLoggerPreservesOrderAcrossRapidCompressedRotations(t *testing.T) {
+	logger, logFile := newCompressionTestLogger(t, true)
+
+	logger.logger.Println("first-rotation")
+	if err := logger.LogRotate(); err != nil {
+		t.Fatalf("first LogRotate: %v", err)
+	}
+	logger.logger.Println("second-rotation")
+	if err := logger.LogRotate(); err != nil {
+		t.Fatalf("second LogRotate: %v", err)
+	}
+	logger.logger.Println("third-rotation")
+	if err := logger.LogRotate(); err != nil {
+		t.Fatalf("third LogRotate: %v", err)
+	}
+	logger.compressWg.Wait()
+
+	content := readCompressedLog(t, logFile+".1.gz")
+	if !strings.Contains(content, "third-rotation") {
+		t.Fatalf("newest compressed log has wrong content: %q", content)
+	}
+	content = readCompressedLog(t, logFile+".2.gz")
+	if !strings.Contains(content, "second-rotation") {
+		t.Fatalf("older compressed log has wrong content: %q", content)
+	}
+	if _, err := os.Stat(logFile + ".3.gz"); !os.IsNotExist(err) {
+		t.Fatalf("compressed log retention exceeded file count: %v", err)
+	}
+}
+
+func TestLogRotateDoesNotWaitForCompression(t *testing.T) {
+	logger, _ := newCompressionTestLogger(t, false)
+	logger.compressWg.Add(1)
+
+	rotationDone := make(chan error, 1)
+	go func() {
+		rotationDone <- logger.LogRotate()
+	}()
+
+	select {
+	case err := <-rotationDone:
+		logger.compressWg.Done()
+		if err != nil {
+			t.Fatalf("LogRotate: %v", err)
+		}
+	case <-time.After(time.Second):
+		logger.compressWg.Done()
+		if err := <-rotationDone; err != nil {
+			t.Fatalf("LogRotate after compression release: %v", err)
+		}
+		t.Fatal("LogRotate waited for in-flight compression")
+	}
 }

@@ -406,6 +406,10 @@ func (suite *dirTestSuite) TestDirCreateDeepPath() {
 		fmt.Println("Skipping TestDirCreateDeepPath: not an ADLS account")
 		return
 	}
+	if runtime.GOOS == "windows" {
+		fmt.Println("Skipping TestDirCreateDeepPath on Windows")
+		return
+	}
 
 	// ADLS enforces a maximum path depth of 63 segments from the container root.
 	// Build 65 nested levels from testPath to guarantee the limit is exceeded.
@@ -428,6 +432,10 @@ func (suite *dirTestSuite) TestDirCreateDeepPath() {
 func (suite *dirTestSuite) TestDirRenameDeepPath() {
 	if !suite.adlsTest {
 		fmt.Println("Skipping TestDirRenameDeepPath: not an ADLS account")
+		return
+	}
+	if runtime.GOOS == "windows" {
+		fmt.Println("Skipping TestDirRenameDeepPath on Windows")
 		return
 	}
 

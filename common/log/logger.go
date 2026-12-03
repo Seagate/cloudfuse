@@ -30,6 +30,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -260,9 +261,9 @@ func invokeRotateHooks() {
 // Cloudfuse log file in addition to stderr (which the daemon library redirects to the per-mount
 // .trace file). Supported logger modes:
 //
-//   - "base"  -> writes to logFilePath (the configured log file). Skipped when logFilePath is empty
-//     or "stdout".
-//   - "" / "default" / "syslog" -> writes to common.SyslogFilePath (the rsyslog sink for cloudfuse
+//   - "" / "default" / "base" -> writes to logFilePath (the configured log file). Skipped when
+//     logFilePath is empty or "stdout".
+//   - "syslog" -> writes to common.SyslogFilePath (the rsyslog sink for cloudfuse
 //     messages, declared in setup/11-cloudfuse.conf).
 //
 // A no-op for the "silent" logger, unknown logger types, and base-with-stdout -- in those cases no
@@ -307,26 +308,28 @@ func SetupCrashOutput(loggerType, logFilePath string) {
 // isSyslogFamily reports whether loggerType routes crash output to common.SyslogFilePath and
 // therefore relies on external rotators + SIGHUP for rotation notification.
 func isSyslogFamily(loggerType string) bool {
-	switch loggerType {
-	case "", "default", "syslog":
-		return true
-	default:
-		return false
-	}
+	return loggerType == "syslog"
 }
 
 // crashOutputTarget returns the filesystem path where runtime crash dumps should be mirrored for
 // the given logger configuration, or "" if the configuration does not support mirroring crash
 // dumps to a log file (silent logger, stdout base logger, unknown types, ...).
 func crashOutputTarget(loggerType, logFilePath string) string {
+	if runtime.GOOS == "windows" {
+		// On Windows the duplicated crash-output handle is opened without FILE_SHARE_DELETE, which
+		// would make BaseLogger's rename-based rotation fail, and syslog goes to the Event Log rather
+		// than a file. Rely on the .trace/stderr output instead.
+		return ""
+	}
 	switch loggerType {
-	case "base":
+	case "", "default", "base":
+		// In cloudfuse an unset or "default" logger type selects the base logger (see NewLogger).
 		// BaseLogger may be configured with "stdout" or no file at all; nothing useful to also write to.
 		if logFilePath == "" || logFilePath == "stdout" {
 			return ""
 		}
 		return logFilePath
-	case "", "default", "syslog":
+	case "syslog":
 		// syslog can't be redirected to via a file descriptor, so target the rsyslog sink for cloudfuse messages.
 		return common.SyslogFilePath
 	default:
