@@ -500,7 +500,7 @@ func (bb *BlockBlob) RenameDirectory(ctx context.Context, source string, target 
 	}
 
 	// To rename source marker blob check its properties before calling rename on it.
-	blobClient := bb.Container.NewBlockBlobClient(filepath.Join(bb.Config.prefixPath, source))
+	blobClient := bb.getBlockBlobClient(source)
 	_, err := blobClient.GetProperties(ctx, &blob.GetPropertiesOptions{
 		CPKInfo: bb.blobCPKOpt,
 	})
@@ -697,7 +697,7 @@ func (bb *BlockBlob) GetAttr(ctx context.Context, name string) (attr *internal.O
 // getBlobTags fetches blob index tags for the given blob name and returns them
 // as a flat map. Returns nil if the blob has no tags.
 func (bb *BlockBlob) getBlobTags(ctx context.Context, name string) (map[string]string, error) {
-	blobClient := bb.Container.NewBlockBlobClient(filepath.Join(bb.Config.prefixPath, name))
+	blobClient := bb.getBlockBlobClient(name)
 	resp, err := blobClient.GetTags(ctx, nil)
 	if err != nil {
 		log.Err("BlockBlob::getBlobTags : Failed to get tags for %s [%s]", name, err.Error())
