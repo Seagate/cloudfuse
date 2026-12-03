@@ -2654,12 +2654,16 @@ func (s *blockBlobTestSuite) TestGetAttrDirWithCPKEnabled() {
 }
 
 func (s *blockBlobTestSuite) TestGetAttrFileWithCPKEnabledAndPrefixPath() {
+	// Skip test on Azurite
+	if storageTestConfigurationParameters.BlockAccount == "devstoreaccount1" {
+		return
+	}
 	defer s.cleanupTest()
 	CPKEncryptionKey, CPKEncryptionKeySHA256 := generateCPKInfo()
 	config := fmt.Sprintf(
-		"azstorage:\n  account-name: %s\n  endpoint: https://%s.blob.core.windows.net/\n  type: block\n  cpk-enabled: true\n  cpk-encryption-key: %s\n  cpk-encryption-key-sha256: %s\n  account-key: %s\n  mode: key\n  container: %s\n",
+		"azstorage:\n  account-name: %s\n  endpoint: %s\n  type: block\n  cpk-enabled: true\n  cpk-encryption-key: %s\n  cpk-encryption-key-sha256: %s\n  account-key: %s\n  mode: key\n  container: %s\n",
 		storageTestConfigurationParameters.BlockAccount,
-		storageTestConfigurationParameters.BlockAccount,
+		storageTestConfigurationParameters.Endpoint,
 		CPKEncryptionKey,
 		CPKEncryptionKeySHA256,
 		storageTestConfigurationParameters.BlockKey,
@@ -2691,12 +2695,16 @@ func (s *blockBlobTestSuite) TestGetAttrFileWithCPKEnabledAndPrefixPath() {
 }
 
 func (s *blockBlobTestSuite) TestStreamDirWithCPKEnabledAndPrefixPath() {
+	// Skip test on Azurite
+	if storageTestConfigurationParameters.BlockAccount == "devstoreaccount1" {
+		return
+	}
 	defer s.cleanupTest()
 	CPKEncryptionKey, CPKEncryptionKeySHA256 := generateCPKInfo()
 	config := fmt.Sprintf(
-		"azstorage:\n  account-name: %s\n  endpoint: https://%s.blob.core.windows.net/\n  type: block\n  cpk-enabled: true\n  cpk-encryption-key: %s\n  cpk-encryption-key-sha256: %s\n  account-key: %s\n  mode: key\n  container: %s\n",
+		"azstorage:\n  account-name: %s\n  endpoint: %s\n  type: block\n  cpk-enabled: true\n  cpk-encryption-key: %s\n  cpk-encryption-key-sha256: %s\n  account-key: %s\n  mode: key\n  container: %s\n",
 		storageTestConfigurationParameters.BlockAccount,
-		storageTestConfigurationParameters.BlockAccount,
+		storageTestConfigurationParameters.Endpoint,
 		CPKEncryptionKey,
 		CPKEncryptionKeySHA256,
 		storageTestConfigurationParameters.BlockKey,
@@ -4648,10 +4656,10 @@ func (s *blockBlobTestSuite) TestBlobTagFilter() {
 
 	// GetAttr on a non-matching blob should report ENOENT via the filter,
 	// while a matching one should succeed.
-	_, err = bb.GetAttr(ctx, name + "/c.txt")
+	_, err = bb.GetAttr(ctx, name+"/c.txt")
 	s.assert.Equal(syscall.ENOENT, err)
 
-	attr, err := bb.GetAttr(ctx, name + "/a.txt")
+	attr, err := bb.GetAttr(ctx, name+"/a.txt")
 	s.assert.NoError(err)
 	s.assert.NotNil(attr)
 

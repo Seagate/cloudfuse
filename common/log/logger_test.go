@@ -343,10 +343,19 @@ func (lts *LoggerTestSuite) TestSetupCrashOutputSkipsUnsupportedConfigs() {
 		resetCrashOutputState()
 		before := hookCount()
 		SetupCrashOutput(c.loggerType, c.logFilePath)
-		assert.Equalf(before, hookCount(),
-			"SetupCrashOutput must not register a rotate hook for (%q, %q)", c.loggerType, c.logFilePath)
-		assert.Falsef(sighupInstalled.Load(),
-			"SetupCrashOutput must not install SIGHUP handler for (%q, %q)", c.loggerType, c.logFilePath)
+		assert.Equalf(
+			before,
+			hookCount(),
+			"SetupCrashOutput must not register a rotate hook for (%q, %q)",
+			c.loggerType,
+			c.logFilePath,
+		)
+		assert.Falsef(
+			sighupInstalled.Load(),
+			"SetupCrashOutput must not install SIGHUP handler for (%q, %q)",
+			c.loggerType,
+			c.logFilePath,
+		)
 	}
 }
 
@@ -398,7 +407,11 @@ func (lts *LoggerTestSuite) TestSetupCrashOutputRegistersHookAndHandler() {
 	// outer sync.Once in SetupCrashOutput ensures repeated invocations are cheap no-ops.
 	hooksAfterFirst := hookCount()
 	assert.NotPanics(func() { SetupCrashOutput("syslog", tmp.Name()) })
-	assert.Equal(hooksAfterFirst, hookCount(), "second SetupCrashOutput must not register another rotate hook")
+	assert.Equal(
+		hooksAfterFirst,
+		hookCount(),
+		"second SetupCrashOutput must not register another rotate hook",
+	)
 
 	// Signal delivery sanity check: SIGHUP reaches the process (proving signal.Notify was wired).
 	handledBefore := sighupHandled.Load()
@@ -415,12 +428,17 @@ func (lts *LoggerTestSuite) TestSetupCrashOutputRegistersHookAndHandler() {
 	deadline := time.Now().Add(2 * time.Second)
 	for sighupHandled.Load() == handledBefore {
 		if time.Now().After(deadline) {
-			lts.T().Fatalf("crash-output SIGHUP handler did not execute within 2s (before=%d, after=%d)",
-				handledBefore, sighupHandled.Load())
+			lts.T().
+				Fatalf("crash-output SIGHUP handler did not execute within 2s (before=%d, after=%d)",
+					handledBefore, sighupHandled.Load())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	assert.Greater(sighupHandled.Load(), handledBefore, "SIGHUP handler goroutine must run at least once")
+	assert.Greater(
+		sighupHandled.Load(),
+		handledBefore,
+		"SIGHUP handler goroutine must run at least once",
+	)
 
 	// Clean up runtime crash output so it doesn't leak to other tests.
 	_ = debug.SetCrashOutput(nil, debug.CrashOptions{})

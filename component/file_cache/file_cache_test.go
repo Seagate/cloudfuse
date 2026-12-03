@@ -3643,11 +3643,14 @@ loopbackfs:
 	suite.assert.Equal(expectedData, cloudData,
 		"File should be updated immediately in the second window")
 }
+
 // setupMockFileCacheForFlush creates a file cache backed by a gomock NextComponent
 // and returns (fileCache, mockComponent, cachePath, cleanup).
 // The caller must defer cleanup() to stop the independent file cache and remove its temp dir.
 // The suite-level loopback and fileCache are left running throughout and are not affected.
-func (suite *fileCacheTestSuite) setupMockFileCacheForFlush(mockCtrl *gomock.Controller) (*FileCache, *internal.MockComponent, string, func()) {
+func (suite *fileCacheTestSuite) setupMockFileCacheForFlush(
+	mockCtrl *gomock.Controller,
+) (*FileCache, *internal.MockComponent, string, func()) {
 	mockComponent := internal.NewMockComponent(mockCtrl)
 
 	randStr := randomString(8)
@@ -3670,6 +3673,7 @@ func (suite *fileCacheTestSuite) setupMockFileCacheForFlush(mockCtrl *gomock.Con
 
 	mockComponent.EXPECT().Start(gomock.Any()).Return(nil).Times(1)
 	mockComponent.EXPECT().Stop().Return(nil).Times(1)
+	mockComponent.EXPECT().CloudConnected().Return(true).AnyTimes()
 
 	err = mockComponent.Start(context.Background())
 	suite.assert.NoError(err)
@@ -3745,7 +3749,10 @@ func (suite *fileCacheTestSuite) TestFlushFileConcurrent() {
 
 			if cur > 1 {
 				// This is what Azure Storage would return when two PutBlockList calls race.
-				return fmt.Errorf("InvalidBlockList: concurrent upload detected (%d in-flight)", cur)
+				return fmt.Errorf(
+					"InvalidBlockList: concurrent upload detected (%d in-flight)",
+					cur,
+				)
 			}
 			return nil
 		}).
@@ -3774,8 +3781,12 @@ func (suite *fileCacheTestSuite) TestFlushFileConcurrent() {
 
 	// The per-file lock must have serialized all uploads; at no point should more
 	// than one CopyFromFile have been in-flight simultaneously.
-	suite.assert.EqualValues(1, maxInFlight.Load(),
-		"expected max 1 concurrent CopyFromFile, got %d — uploads were not serialized", maxInFlight.Load())
+	suite.assert.EqualValues(
+		1,
+		maxInFlight.Load(),
+		"expected max 1 concurrent CopyFromFile, got %d — uploads were not serialized",
+		maxInFlight.Load(),
+	)
 
 	f.Close()
 }
@@ -3822,7 +3833,10 @@ func (suite *fileCacheTestSuite) TestFlushFileConcurrentWithRelease() {
 			time.Sleep(50 * time.Millisecond)
 			inFlight.Add(-1)
 			if cur > 1 {
-				return fmt.Errorf("InvalidBlockList: concurrent upload detected (%d in-flight)", cur)
+				return fmt.Errorf(
+					"InvalidBlockList: concurrent upload detected (%d in-flight)",
+					cur,
+				)
 			}
 			return nil
 		}).
@@ -3844,13 +3858,16 @@ func (suite *fileCacheTestSuite) TestFlushFileConcurrentWithRelease() {
 	wg.Wait()
 	suite.assert.NoError(flushErr, "concurrent FlushFile should not fail")
 	suite.assert.NoError(releaseErr, "ReleaseFile should not fail")
-	suite.assert.EqualValues(1, maxInFlight.Load(),
-		"expected max 1 concurrent CopyFromFile, got %d — uploads were not serialized", maxInFlight.Load())
+	suite.assert.EqualValues(
+		1,
+		maxInFlight.Load(),
+		"expected max 1 concurrent CopyFromFile, got %d — uploads were not serialized",
+		maxInFlight.Load(),
+	)
 }
 
-// TestFlushFileSyncFileConcurrent verifies that SyncFile (which calls FlushFile internally
-// when syncToFlush is enabled) and a direct FlushFile call are serialized so that
-// CopyFromFile never runs concurrently.
+// TestFlushFileSyncFileConcurrent verifies that SyncFile (which calls FlushFile internally)
+// and a direct FlushFile call are serialized so that CopyFromFile never runs concurrently.
 func (suite *fileCacheTestSuite) TestFlushFileSyncFileConcurrent() {
 	defer suite.cleanupTest()
 	mockCtrl := gomock.NewController(suite.T())
@@ -3858,7 +3875,6 @@ func (suite *fileCacheTestSuite) TestFlushFileSyncFileConcurrent() {
 
 	fc, mockComponent, cachePath, cleanup := suite.setupMockFileCacheForFlush(mockCtrl)
 	defer cleanup()
-	fc.syncToFlush = true
 
 	path := "sync_flush_concurrent.txt"
 	localPath := filepath.Join(cachePath, path)
@@ -3891,7 +3907,10 @@ func (suite *fileCacheTestSuite) TestFlushFileSyncFileConcurrent() {
 			time.Sleep(50 * time.Millisecond)
 			inFlight.Add(-1)
 			if cur > 1 {
-				return fmt.Errorf("InvalidBlockList: concurrent upload detected (%d in-flight)", cur)
+				return fmt.Errorf(
+					"InvalidBlockList: concurrent upload detected (%d in-flight)",
+					cur,
+				)
 			}
 			return nil
 		}).
@@ -3914,8 +3933,12 @@ func (suite *fileCacheTestSuite) TestFlushFileSyncFileConcurrent() {
 
 	suite.assert.NoError(syncErr, "SyncFile should not fail")
 	suite.assert.NoError(flushErr, "FlushFile should not fail")
-	suite.assert.EqualValues(1, maxInFlight.Load(),
-		"expected max 1 concurrent CopyFromFile, got %d — uploads were not serialized", maxInFlight.Load())
+	suite.assert.EqualValues(
+		1,
+		maxInFlight.Load(),
+		"expected max 1 concurrent CopyFromFile, got %d — uploads were not serialized",
+		maxInFlight.Load(),
+	)
 
 	f.Close()
 }
@@ -5248,7 +5271,10 @@ func (suite *fileCacheTestSuite) TestOpenFileDownloadFailure() {
 
 	randStr := randomString(8)
 	cachePath := filepath.Join(home_dir, "file_cache"+randStr)
-	defaultConfig := fmt.Sprintf("file_cache:\n  path: %s\n  offload-io: true\n  timeout-sec: 0", cachePath)
+	defaultConfig := fmt.Sprintf(
+		"file_cache:\n  path: %s\n  offload-io: true\n  timeout-sec: 0",
+		cachePath,
+	)
 
 	err = config.ReadConfigFromReader(strings.NewReader(defaultConfig))
 	suite.assert.NoError(err)
@@ -5261,6 +5287,7 @@ func (suite *fileCacheTestSuite) TestOpenFileDownloadFailure() {
 	// Expect Start and Stop calls
 	mockComponent.EXPECT().Start(gomock.Any()).Return(nil).Times(1)
 	mockComponent.EXPECT().Stop().Return(nil).Times(1)
+	mockComponent.EXPECT().CloudConnected().Return(true).AnyTimes()
 
 	err = mockComponent.Start(context.Background())
 	suite.assert.NoError(err)
@@ -5284,7 +5311,7 @@ func (suite *fileCacheTestSuite) TestOpenFileDownloadFailure() {
 			Mode:  0644,
 			Flags: internal.NewFileBitMap(),
 		}, nil).
-		Times(1)
+		AnyTimes()
 
 	// Set up expectation for CopyToFile to fail with a download error
 	downloadErr := fmt.Errorf("simulated download failure")
@@ -5293,17 +5320,30 @@ func (suite *fileCacheTestSuite) TestOpenFileDownloadFailure() {
 		Return(downloadErr).
 		Times(1)
 
-	// Attempt to open the file - this should fail
+	// OpenFile uses lazy open, so the download is triggered on the first read
 	handle, err := fc.OpenFile(internal.OpenFileOptions{Name: path, Mode: 0644})
+	suite.assert.NoError(err)
+	suite.assert.NotNil(handle)
 
-	// Assert that the error returned is the download error, not a cleanup error
+	_, err = fc.ReadInBuffer(&internal.ReadInBufferOptions{
+		Handle: handle,
+		Offset: 0,
+		Data:   make([]byte, 16),
+	})
+
+	// Assert that the error returned contains the download error, not a cleanup error
 	suite.assert.Error(err)
-	suite.assert.Equal(downloadErr, err)
-	suite.assert.Nil(handle)
+	suite.assert.ErrorContains(err, downloadErr.Error())
 
 	// Verify that the partially downloaded file was cleaned up from the cache
 	_, statErr := os.Stat(localPath)
-	suite.assert.True(os.IsNotExist(statErr), "Partially downloaded file should be cleaned up from cache")
+	suite.assert.True(
+		os.IsNotExist(statErr),
+		"Partially downloaded file should be cleaned up from cache",
+	)
+
+	err = fc.ReleaseFile(internal.ReleaseFileOptions{Handle: handle})
+	suite.assert.NoError(err)
 
 	// Clean up
 	err = fc.Stop()

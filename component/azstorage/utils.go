@@ -123,7 +123,10 @@ func getAzStorageClientOptions(conf *AzStorageConfig) (azcore.ClientOptions, err
 	if conf.capMbpsRead > 0 || conf.capIOps > 0 {
 		// Convert Mbps to Bytes/sec: 1 Mbps = (1024* 1024) / 8 = 131072 Bytes/sec
 		bytesPerSec := conf.capMbpsRead * 131072
-		perRetryPolicies = append(perRetryPolicies, newRateLimitingPolicy(bytesPerSec, conf.capIOps))
+		perRetryPolicies = append(
+			perRetryPolicies,
+			newRateLimitingPolicy(bytesPerSec, conf.capIOps),
+		)
 	}
 
 	return azcore.ClientOptions{
@@ -653,7 +656,10 @@ func parseRangeHeader(rangeHeader string) (int64, error) {
 
 	// Open ended range
 	if parts[1] == "" {
-		return 0, fmt.Errorf("invalid x-ms-range header format %s, open ended range not supported", rangeHeader)
+		return 0, fmt.Errorf(
+			"invalid x-ms-range header format %s, open ended range not supported",
+			rangeHeader,
+		)
 	}
 
 	end, err := strconv.ParseInt(parts[1], 10, 64)

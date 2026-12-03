@@ -745,7 +745,11 @@ func (bb *BlockBlob) List(
 	// APIs that may be affected include IsDirEmpty, ReadDir and StreamDir
 
 	if err != nil {
-		log.Err("BlockBlob::List : Failed to list the container with the prefix %s: %v", listPath, err)
+		log.Err(
+			"BlockBlob::List : Failed to list the container with the prefix %s: %v",
+			listPath,
+			err,
+		)
 		return nil, nil, err
 	}
 
@@ -839,8 +843,11 @@ func (bb *BlockBlob) getBlobAttr(
 	ctx context.Context,
 	blobInfo *container.BlobItem,
 ) (*internal.ObjAttr, error) {
-	if blobInfo.Properties.CustomerProvidedKeySHA256 != nil && *blobInfo.Properties.CustomerProvidedKeySHA256 != "" {
-		log.Trace("BlockBlob::List : blob is encrypted with customer provided key so fetching metadata explicitly using REST")
+	if blobInfo.Properties.CustomerProvidedKeySHA256 != nil &&
+		*blobInfo.Properties.CustomerProvidedKeySHA256 != "" {
+		log.Trace(
+			"BlockBlob::List : blob is encrypted with customer provided key so fetching metadata explicitly using REST",
+		)
 		return bb.getAttrUsingRest(ctx, removePrefixPath(bb.Config.prefixPath, *blobInfo.Name))
 	}
 	mode, err := bb.getFileMode(blobInfo.Properties.Permissions)
@@ -1428,7 +1435,11 @@ func (bb *BlockBlob) GetFileBlockOffsets(
 	)
 
 	if err != nil {
-		log.Err("BlockBlob::GetFileBlockOffsets : Failed to get block list %s [%s]", name, err.Error())
+		log.Err(
+			"BlockBlob::GetFileBlockOffsets : Failed to get block list %s [%s]",
+			name,
+			err.Error(),
+		)
 		return &common.BlockOffsetList{}, err
 	}
 
@@ -1966,7 +1977,11 @@ func (bb *BlockBlob) Write(ctx context.Context, options *internal.WriteFileOptio
 		if exceedsFileBlocks {
 			newBufferSize, err = bb.createNewBlocks(fileOffsets, offset, length)
 			if err != nil {
-				log.Err("BlockBlob::Write : Failed to create new blocks for file %s [%s]", name, err.Error())
+				log.Err(
+					"BlockBlob::Write : Failed to create new blocks for file %s [%s]",
+					name,
+					err.Error(),
+				)
 				return err
 			}
 		}
@@ -2192,7 +2207,11 @@ func (bb *BlockBlob) GetCommittedBlockList(
 	)
 
 	if err != nil {
-		log.Err("BlockBlob::GetFileBlockOffsets : Failed to get block list %s [%s]", name, err.Error())
+		log.Err(
+			"BlockBlob::GetFileBlockOffsets : Failed to get block list %s [%s]",
+			name,
+			err.Error(),
+		)
 		return nil, err
 	}
 

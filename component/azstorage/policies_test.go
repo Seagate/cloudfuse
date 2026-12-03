@@ -195,7 +195,13 @@ func (s *policiesTestSuite) TestRateLimitingPolicy_BandwidthLimit_SkipNonGet() {
 		duration := time.Since(start)
 
 		// Each request should be effectively instant, so total should be very fast
-		assert.Less(duration, 100*time.Millisecond, "Expected fast execution for method %s, got %v", method, duration)
+		assert.Less(
+			duration,
+			100*time.Millisecond,
+			"Expected fast execution for method %s, got %v",
+			method,
+			duration,
+		)
 	}
 }
 

@@ -763,13 +763,29 @@ func (s *utilsTestSuite) TestStoreDatalakeErrToErr() {
 	}
 
 	inputs := []testCase{
-		{name: "PathAlreadyExists", code: datalakeerror.PathAlreadyExists, expected: ErrFileAlreadyExists},
+		{
+			name:     "PathAlreadyExists",
+			code:     datalakeerror.PathAlreadyExists,
+			expected: ErrFileAlreadyExists,
+		},
 		{name: "PathNotFound", code: datalakeerror.PathNotFound, expected: ErrFileNotFound},
-		{name: "SourcePathNotFound", code: datalakeerror.SourcePathNotFound, expected: ErrFileNotFound},
+		{
+			name:     "SourcePathNotFound",
+			code:     datalakeerror.SourcePathNotFound,
+			expected: ErrFileNotFound,
+		},
 		{name: "LeaseIDMissing", code: datalakeerror.LeaseIDMissing, expected: BlobIsUnderLease},
-		{name: "AuthorizationPermissionMismatch", code: datalakeerror.AuthorizationPermissionMismatch, expected: InvalidPermission},
+		{
+			name:     "AuthorizationPermissionMismatch",
+			code:     datalakeerror.AuthorizationPermissionMismatch,
+			expected: InvalidPermission,
+		},
 		{name: "PathIsTooDeep", code: datalakeerror.PathIsTooDeep, expected: ErrPathTooDeep},
-		{name: "Unknown", code: datalakeerror.StorageErrorCode("UnknownCode"), expected: ErrUnknown},
+		{
+			name:     "Unknown",
+			code:     datalakeerror.StorageErrorCode("UnknownCode"),
+			expected: ErrUnknown,
+		},
 	}
 
 	for _, i := range inputs {

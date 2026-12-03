@@ -3524,6 +3524,10 @@ func (s *datalakeTestSuite) TestBlobTagFilter() {
 		s.assert.NoError(err)
 		if sp.tags != nil {
 			_, err = dl.Filesystem.NewFileClient(sp.path).SetTags(ctx, sp.tags, nil)
+			if err != nil && strings.Contains(err.Error(), "FeatureNotEnabled") {
+				s.T().
+					Skip("Skipping TestBlobTagFilter: BlobIndexForHns is not enabled on this storage account")
+			}
 			s.assert.NoError(err)
 		}
 	}
@@ -3532,7 +3536,9 @@ func (s *datalakeTestSuite) TestBlobTagFilter() {
 		out := make([]*internal.ObjAttr, 0)
 		marker := ""
 		for {
-			page, next, err := s.az.StreamDir(internal.StreamDirOptions{Name: name + "/", Token: marker, Count: 50})
+			page, next, err := s.az.StreamDir(
+				internal.StreamDirOptions{Name: name + "/", Token: marker, Count: 50},
+			)
 			s.assert.NoError(err)
 			out = append(out, page...)
 			marker = next
@@ -3559,10 +3565,10 @@ func (s *datalakeTestSuite) TestBlobTagFilter() {
 	s.assert.True(got["a.txt"])
 	s.assert.True(got["b.txt"])
 
-	_, err = dl.GetAttr(ctx, name + "/c.txt")
+	_, err = dl.GetAttr(ctx, name+"/c.txt")
 	s.assert.Equal(syscall.ENOENT, err)
 
-	attr, err := dl.GetAttr(ctx, name + "/a.txt")
+	attr, err := dl.GetAttr(ctx, name+"/a.txt")
 	s.assert.NoError(err)
 	s.assert.NotNil(attr)
 

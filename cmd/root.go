@@ -113,7 +113,7 @@ func getRelease(ctx context.Context, version string) (*releaseInfo, error) {
 		req.Header.Set("Authorization", "token "+githubApiToken)
 	}
 
-	client := &http.Client{}
+	client := &http.Client{Transport: getTransport()}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

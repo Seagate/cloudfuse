@@ -355,14 +355,24 @@ func setCrashOutput(loggerType, logFilePath string) {
 		// log-rotation callback path (invokeRotateHooks) and on the SIGHUP handler goroutine; a Warn()
 		// here would go through BaseLogger's buffered channel, which can block if full or panic if the
 		// logger has been destroyed. Stderr is non-blocking and always safe.
-		fmt.Fprintf(os.Stderr, "log: failed to open %s for crash output [%s]\n", crashFilePath, err.Error())
+		fmt.Fprintf(
+			os.Stderr,
+			"log: failed to open %s for crash output [%s]\n",
+			crashFilePath,
+			err.Error(),
+		)
 		return
 	}
 	// SetCrashOutput dups the fd, so the file handle can be closed immediately.
 	defer f.Close()
 
 	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
-		fmt.Fprintf(os.Stderr, "log: failed to set crash output to %s [%s]\n", crashFilePath, err.Error())
+		fmt.Fprintf(
+			os.Stderr,
+			"log: failed to set crash output to %s [%s]\n",
+			crashFilePath,
+			err.Error(),
+		)
 	}
 }
 

@@ -227,8 +227,8 @@ type AzStorageOptions struct {
 	PreserveACL             bool   `config:"preserve-acl"                  yaml:"preserve-acl"`
 	Filter                  string `config:"filter"                        yaml:"filter"`
 	UserAssertion           string `config:"user-assertion"                yaml:"user-assertions"`
-	CapMbpsRead             int64  `config:"cap-mbps-read" yaml:"cap-mbps-read"`
-	CapIOps                 int64  `config:"cap-iops" yaml:"cap-iops"`
+	CapMbpsRead             int64  `config:"cap-mbps-read"                 yaml:"cap-mbps-read"`
+	CapIOps                 int64  `config:"cap-iops"                      yaml:"cap-iops"`
 }
 
 // RegisterEnvVariables : Register environment variables
@@ -589,15 +589,45 @@ func ParseAndValidateConfig(az *AzStorage, opt AzStorageOptions) error {
 		}
 	}
 
-	log.Crit("ParseAndValidateConfig : account %s, container %s, account-type %s, auth %s, prefix %s, endpoint %s, MD5 %v %v, virtual-directory %v, disable-compression %v, CPK %v",
-		az.stConfig.authConfig.AccountName, az.stConfig.container, az.stConfig.authConfig.AccountType, az.stConfig.authConfig.AuthMode,
-		az.stConfig.prefixPath, az.stConfig.authConfig.Endpoint, az.stConfig.validateMD5, az.stConfig.updateMD5, az.stConfig.virtualDirectory, az.stConfig.disableCompression, az.stConfig.cpkEnabled)
-	log.Crit("ParseAndValidateConfig : use-HTTP %t, block-size %d, max-concurrency %d, default-tier %v, fail-unsupported-op %t, mount-all-containers %t", az.stConfig.authConfig.UseHTTP, az.stConfig.blockSize, az.stConfig.maxConcurrency, az.stConfig.defaultTier, az.stConfig.ignoreAccessModifiers, az.stConfig.mountAllContainers)
-	log.Crit("ParseAndValidateConfig : Retry Config: retry-count %d, max-timeout %d, backoff-time %d, max-delay %d, preserve-acl: %v",
-		az.stConfig.maxRetries, az.stConfig.maxTimeout, az.stConfig.backoffTime, az.stConfig.maxRetryDelay, az.stConfig.preserveACL)
+	log.Crit(
+		"ParseAndValidateConfig : account %s, container %s, account-type %s, auth %s, prefix %s, endpoint %s, MD5 %v %v, virtual-directory %v, disable-compression %v, CPK %v",
+		az.stConfig.authConfig.AccountName,
+		az.stConfig.container,
+		az.stConfig.authConfig.AccountType,
+		az.stConfig.authConfig.AuthMode,
+		az.stConfig.prefixPath,
+		az.stConfig.authConfig.Endpoint,
+		az.stConfig.validateMD5,
+		az.stConfig.updateMD5,
+		az.stConfig.virtualDirectory,
+		az.stConfig.disableCompression,
+		az.stConfig.cpkEnabled,
+	)
+	log.Crit(
+		"ParseAndValidateConfig : use-HTTP %t, block-size %d, max-concurrency %d, default-tier %v, fail-unsupported-op %t, mount-all-containers %t",
+		az.stConfig.authConfig.UseHTTP,
+		az.stConfig.blockSize,
+		az.stConfig.maxConcurrency,
+		az.stConfig.defaultTier,
+		az.stConfig.ignoreAccessModifiers,
+		az.stConfig.mountAllContainers,
+	)
+	log.Crit(
+		"ParseAndValidateConfig : Retry Config: retry-count %d, max-timeout %d, backoff-time %d, max-delay %d, preserve-acl: %v",
+		az.stConfig.maxRetries,
+		az.stConfig.maxTimeout,
+		az.stConfig.backoffTime,
+		az.stConfig.maxRetryDelay,
+		az.stConfig.preserveACL,
+	)
 
-	log.Crit("ParseAndValidateConfig : Telemetry : %s, honour-ACL %v, cap-mbps-read %d, cap-iops %d",
-		az.stConfig.telemetry, az.stConfig.honourACL, az.stConfig.capMbpsRead, az.stConfig.capIOps)
+	log.Crit(
+		"ParseAndValidateConfig : Telemetry : %s, honour-ACL %v, cap-mbps-read %d, cap-iops %d",
+		az.stConfig.telemetry,
+		az.stConfig.honourACL,
+		az.stConfig.capMbpsRead,
+		az.stConfig.capIOps,
+	)
 
 	return nil
 }
