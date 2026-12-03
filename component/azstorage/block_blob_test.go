@@ -1015,9 +1015,15 @@ func TestProcessBlobPrefixesSinglePageSkipsMarkerLookups(t *testing.T) {
 	bb := &BlockBlob{}
 	blobPrefixes := make([]*container.BlobPrefix, 0, 201)
 	for index := 0; index < 200; index++ {
-		blobPrefixes = append(blobPrefixes, &container.BlobPrefix{Name: to.Ptr(fmt.Sprintf("virtual-%03d/", index))})
+		blobPrefixes = append(
+			blobPrefixes,
+			&container.BlobPrefix{Name: to.Ptr(fmt.Sprintf("virtual-%03d/", index))},
+		)
 	}
-	blobPrefixes = append(blobPrefixes, &container.BlobPrefix{Name: to.Ptr("directory-with-marker/")})
+	blobPrefixes = append(
+		blobPrefixes,
+		&container.BlobPrefix{Name: to.Ptr("directory-with-marker/")},
+	)
 
 	dirList := map[string]bool{"directory-with-marker/": true}
 	blobList := make([]*internal.ObjAttr, 0)

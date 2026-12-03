@@ -303,7 +303,8 @@ func TestBaseLoggerCompressesRotatedFile(t *testing.T) {
 	}
 	logger.compressWg.Wait()
 
-	if content := readCompressedLog(t, logFile+".1.gz"); !strings.Contains(content, "compressed-entry") {
+	content := readCompressedLog(t, logFile+".1.gz")
+	if !strings.Contains(content, "compressed-entry") {
 		t.Fatalf("compressed log does not contain entry: %q", content)
 	}
 	if _, err := os.Stat(logFile + ".1"); !os.IsNotExist(err) {
@@ -328,10 +329,12 @@ func TestBaseLoggerPreservesOrderAcrossRapidCompressedRotations(t *testing.T) {
 	}
 	logger.compressWg.Wait()
 
-	if content := readCompressedLog(t, logFile+".1.gz"); !strings.Contains(content, "third-rotation") {
+	content := readCompressedLog(t, logFile+".1.gz")
+	if !strings.Contains(content, "third-rotation") {
 		t.Fatalf("newest compressed log has wrong content: %q", content)
 	}
-	if content := readCompressedLog(t, logFile+".2.gz"); !strings.Contains(content, "second-rotation") {
+	content = readCompressedLog(t, logFile+".2.gz")
+	if !strings.Contains(content, "second-rotation") {
 		t.Fatalf("older compressed log has wrong content: %q", content)
 	}
 	if _, err := os.Stat(logFile + ".3.gz"); !os.IsNotExist(err) {
