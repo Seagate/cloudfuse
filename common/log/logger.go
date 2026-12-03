@@ -364,7 +364,16 @@ func setCrashOutput(loggerType, logFilePath string) {
 		return
 	}
 	// SetCrashOutput dups the fd, so the file handle can be closed immediately.
-	defer f.Close()
+	defer func() {
+		if cerr := f.Close(); cerr != nil {
+			fmt.Fprintf(
+				os.Stderr,
+				"log: failed to close crash output file %s [%s]\n",
+				crashFilePath,
+				cerr.Error(),
+			)
+		}
+	}()
 
 	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
 		fmt.Fprintf(
