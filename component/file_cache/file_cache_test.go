@@ -4673,6 +4673,7 @@ func (suite *fileCacheTestSuite) TestRenameFilePathTraversal() {
 	// Build a destination that escapes the cache root and lands on the victim.
 	rel, err := filepath.Rel(suite.cache_path, victim)
 	suite.assert.NoError(err)
+	rel = filepath.ToSlash(rel)
 	suite.assert.True(strings.HasPrefix(rel, ".."))
 
 	err = suite.fileCache.RenameFile(internal.RenameFileOptions{Src: src, Dst: rel})
@@ -4683,8 +4684,12 @@ func (suite *fileCacheTestSuite) TestRenameFilePathTraversal() {
 	backslash := `..\` + filepath.Base(victim)
 	err = suite.fileCache.RenameFile(internal.RenameFileOptions{Src: src, Dst: backslash})
 	suite.assert.Equal(syscall.EINVAL, err)
-	_, err = os.Stat(filepath.Join(suite.fake_storage_path, backslash))
-	suite.assert.True(os.IsNotExist(err))
+	if runtime.GOOS != "windows" {
+		// On Windows, "\" is a path separator so joining fake_storage_path with
+		// "..\<victim>" resolves to the existing victim file itself.
+		_, err = os.Stat(filepath.Join(suite.fake_storage_path, backslash))
+		suite.assert.True(os.IsNotExist(err))
+	}
 
 	// The victim file must remain untouched.
 	data, err := os.ReadFile(victim)
@@ -5727,7 +5732,7 @@ func (suite *fileCacheTestSuite) TestDeleteDirectory() {
 	// Create a file in the some random directories
 	file := "file43"
 	h, err := suite.fileCache.CreateFile(
-		internal.CreateFileOptions{Name: filepath.Join("a", "b", "c", "d", file), Mode: 0777},
+		internal.CreateFileOptions{Name: path.Join("a", "b", "c", "d", file), Mode: 0777},
 	)
 	suite.assert.NoError(err)
 	suite.assert.NotNil(h)
@@ -5735,7 +5740,7 @@ func (suite *fileCacheTestSuite) TestDeleteDirectory() {
 	suite.assert.NoError(err)
 
 	h, err = suite.fileCache.CreateFile(
-		internal.CreateFileOptions{Name: filepath.Join("a", "b", file), Mode: 0777},
+		internal.CreateFileOptions{Name: path.Join("a", "b", file), Mode: 0777},
 	)
 	suite.assert.NoError(err)
 	suite.assert.NotNil(h)
@@ -5743,7 +5748,7 @@ func (suite *fileCacheTestSuite) TestDeleteDirectory() {
 	suite.assert.NoError(err)
 
 	h, err = suite.fileCache.CreateFile(
-		internal.CreateFileOptions{Name: filepath.Join("h", "l", "m", file), Mode: 0777},
+		internal.CreateFileOptions{Name: path.Join("h", "l", "m", file), Mode: 0777},
 	)
 	suite.assert.NoError(err)
 	suite.assert.NotNil(h)
@@ -5751,80 +5756,80 @@ func (suite *fileCacheTestSuite) TestDeleteDirectory() {
 	suite.assert.NoError(err)
 
 	// Check directories are counted as non empty right now
-	empty := suite.fileCache.IsDirEmpty(internal.IsDirEmptyOptions{Name: filepath.Join("a")})
+	empty := suite.fileCache.IsDirEmpty(internal.IsDirEmptyOptions{Name: path.Join("a")})
 	suite.assert.False(empty)
 
 	empty = suite.fileCache.IsDirEmpty(
-		internal.IsDirEmptyOptions{Name: filepath.Join("a", "b", "c", "d")},
+		internal.IsDirEmptyOptions{Name: path.Join("a", "b", "c", "d")},
 	)
 	suite.assert.False(empty)
 
 	// Validate one empty directory as well
 	empty = suite.fileCache.IsDirEmpty(
-		internal.IsDirEmptyOptions{Name: filepath.Join("a", "b", "e", "f")},
+		internal.IsDirEmptyOptions{Name: path.Join("a", "b", "e", "f")},
 	)
 	suite.assert.True(empty)
 
 	// Delete file from one of the directory and validate its empty now, but its parent is not empty
 	err = suite.fileCache.DeleteFile(
-		internal.DeleteFileOptions{Name: filepath.Join("a", "b", "c", "d", file)},
+		internal.DeleteFileOptions{Name: path.Join("a", "b", "c", "d", file)},
 	)
 	suite.assert.NoError(err)
 
 	empty = suite.fileCache.IsDirEmpty(
-		internal.IsDirEmptyOptions{Name: filepath.Join("a", "b", "c", "d")},
+		internal.IsDirEmptyOptions{Name: path.Join("a", "b", "c", "d")},
 	)
 	suite.assert.True(empty)
 	empty = suite.fileCache.IsDirEmpty(
-		internal.IsDirEmptyOptions{Name: filepath.Join("a", "b", "c")},
+		internal.IsDirEmptyOptions{Name: path.Join("a", "b", "c")},
 	)
 	suite.assert.False(empty)
 
 	// Delete file only locally and not on remote and validate the directory is still not empty
 	h, err = suite.fileCache.CreateFile(
-		internal.CreateFileOptions{Name: filepath.Join("h", "l", "m", "n", file), Mode: 0777},
+		internal.CreateFileOptions{Name: path.Join("h", "l", "m", "n", file), Mode: 0777},
 	)
 	suite.assert.NoError(err)
 	suite.assert.NotNil(h)
 	err = suite.fileCache.ReleaseFile(internal.ReleaseFileOptions{Handle: h})
 	suite.assert.NoError(err)
 	empty = suite.fileCache.IsDirEmpty(
-		internal.IsDirEmptyOptions{Name: filepath.Join("h", "l", "m", "n")},
+		internal.IsDirEmptyOptions{Name: path.Join("h", "l", "m", "n")},
 	)
 	suite.assert.False(empty)
 
 	os.Remove(filepath.Join(suite.cache_path, "h", "l", "m", "n", file))
 	empty = suite.fileCache.IsDirEmpty(
-		internal.IsDirEmptyOptions{Name: filepath.Join("h", "l", "m", "n")},
+		internal.IsDirEmptyOptions{Name: path.Join("h", "l", "m", "n")},
 	)
 	suite.assert.False(empty)
 	os.Remove(filepath.Join(suite.fake_storage_path, "h", "l", "m", "n", file))
 	empty = suite.fileCache.IsDirEmpty(
-		internal.IsDirEmptyOptions{Name: filepath.Join("h", "l", "m", "n")},
+		internal.IsDirEmptyOptions{Name: path.Join("h", "l", "m", "n")},
 	)
 	suite.assert.True(empty)
 
 	// Delete file only on remote and not on local and validate the directory is still not empty
 	h, err = suite.fileCache.CreateFile(
-		internal.CreateFileOptions{Name: filepath.Join("h", "l", "m", "n", file), Mode: 0777},
+		internal.CreateFileOptions{Name: path.Join("h", "l", "m", "n", file), Mode: 0777},
 	)
 	suite.assert.NoError(err)
 	suite.assert.NotNil(h)
 	err = suite.fileCache.ReleaseFile(internal.ReleaseFileOptions{Handle: h})
 	suite.assert.NoError(err)
 	empty = suite.fileCache.IsDirEmpty(
-		internal.IsDirEmptyOptions{Name: filepath.Join("h", "l", "m", "n")},
+		internal.IsDirEmptyOptions{Name: path.Join("h", "l", "m", "n")},
 	)
 	suite.assert.False(empty)
 
 	os.Remove(filepath.Join(suite.fake_storage_path, "h", "l", "m", "n", file))
 	empty = suite.fileCache.IsDirEmpty(
-		internal.IsDirEmptyOptions{Name: filepath.Join("h", "l", "m", "n")},
+		internal.IsDirEmptyOptions{Name: path.Join("h", "l", "m", "n")},
 	)
 	suite.assert.False(empty)
 	os.Remove(filepath.Join(suite.cache_path, "h", "l", "m", "n", file))
 	empty = suite.fileCache.IsDirEmpty(
-		internal.IsDirEmptyOptions{Name: filepath.Join("h", "l", "m", "n")},
+		internal.IsDirEmptyOptions{Name: path.Join("h", "l", "m", "n")},
 	)
 	suite.assert.True(empty)
 }

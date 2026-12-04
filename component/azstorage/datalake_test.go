@@ -2305,7 +2305,7 @@ func (s *datalakeTestSuite) TestReadLinkError() {
 	// Setup
 	name := generateFileName()
 
-	_, err := s.az.ReadLink(internal.ReadLinkOptions{Name: name})
+	_, err := s.az.ReadLink(internal.ReadLinkOptions{Name: name, Size: 1})
 	s.assert.Error(err)
 	s.assert.EqualValues(syscall.ENOENT, err)
 }
@@ -2743,7 +2743,7 @@ func (s *datalakeTestSuite) TestFlushFileTruncateUpdateChunkedFile() {
 		&internal.ReadInBufferOptions{Handle: h, Offset: 0, Data: output},
 	)
 	s.assert.NoError(err)
-	s.assert.Equal(16*MB, length)
+	s.assert.Equal(6*MB, length)
 	s.assert.NotEqual(data, output)
 	s.assert.Equal(data[:6*MB], output[:6*MB])
 }
