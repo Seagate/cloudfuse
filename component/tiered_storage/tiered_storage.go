@@ -495,7 +495,10 @@ func (c *TieredStorage) RenameDir(options internal.RenameDirOptions) error {
 		log.Err("TieredStorage::RenameDir : %s failed to list local files [%v]", options.Src, err)
 		return err
 	}
-	names = append(names, openHandleNames(options.Src)...)
+	openHandles := openDirHandles(options.Src)
+	for _, handle := range openHandles {
+		names = append(names, handle.Path)
+	}
 	slices.Sort(names)
 	names = slices.Compact(names)
 	// dstName converts names from src to dst
@@ -596,30 +599,31 @@ func (c *TieredStorage) RenameDir(options internal.RenameDirOptions) error {
 
 	// update bookkeeping
 	for _, src := range names {
-		dst := dstName(src)
 		// LRU
-		c.policy.Rename(src, dst)
-		sflock, dflock := c.fileLocks.Get(src), c.fileLocks.Get(dst)
-		// Open handles
-		c.renameOpenHandles(src, dst, sflock, dflock)
+		c.policy.Rename(src, dstName(src))
+	}
+	for _, handle := range openHandles {
+		handle.Lock()
+		handle.Path = dstName(handle.Path)
+		handle.Unlock()
 	}
 	return nil
 }
 
-// openHandleNames lists the object names of open handles beneath a directory
-func openHandleNames(dir string) []string {
-	var names []string
+// openDirHandles returns a list of open handles at or beneath a directory
+func openDirHandles(dir string) []*handlemap.Handle {
+	var handles []*handlemap.Handle
 	prefix := dir + "/"
 	handlemap.GetHandles().Range(func(key, value any) bool {
 		handle := value.(*handlemap.Handle)
 		handle.Lock()
-		if strings.HasPrefix(handle.Path, prefix) {
-			names = append(names, handle.Path)
+		if strings.HasPrefix(handle.Path, prefix) || handle.Path == dir {
+			handles = append(handles, handle)
 		}
 		handle.Unlock()
 		return true
 	})
-	return names
+	return handles
 }
 
 // listPrefix lists the object names of files beneath a directory in local/ and cache/
