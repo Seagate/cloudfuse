@@ -121,7 +121,13 @@ type S3Connection interface {
 		length int64,
 		isSymlink bool,
 	) ([]byte, error)
-	ReadInBuffer(ctx context.Context, name string, offset int64, length int64, data []byte) error
+	ReadInBuffer(
+		ctx context.Context,
+		name string,
+		offset int64,
+		length int64,
+		data []byte,
+	) (int, error)
 
 	WriteFromFile(ctx context.Context, name string, metadata map[string]*string, fi *os.File) error
 	WriteFromBuffer(

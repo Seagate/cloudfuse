@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Install docker-ce, kind, kubectl and helm on the ADO agent, idempotently.
+# Install docker-ce, kind, kubectl and helm on the test host, idempotently.
 # The distributed_cache nightly E2E stage runs on kind (Kubernetes IN Docker).
 
 set -euo pipefail
@@ -70,7 +70,7 @@ else
 fi
 
 # Ensure the pipeline user can talk to the Docker daemon socket.
-# 1ES hosted agents run tasks as a non-root user and do not pre-configure
+# CI agents often run tasks as a non-root user and do not pre-configure
 # docker group membership, so kind/docker calls fail with:
 #   permission denied while trying to connect to the docker API at
 #   unix:///var/run/docker.sock

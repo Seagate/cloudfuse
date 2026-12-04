@@ -29,16 +29,24 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"testing"
 
 	"github.com/Seagate/cloudfuse/common"
 )
+
+// TestingT is the subset of testing.TB used by EnableForTest. Using a local interface keeps the
+// testing package out of the production binary.
+type TestingT interface {
+	Helper()
+	TempDir() string
+	Fatalf(format string, args ...any)
+	Cleanup(func())
+}
 
 // EnableForTest turns on cloudfuse stats collection for the duration of a unit test.
 // Events are written to a regular file in a temporary directory instead of the health-monitor pipe,
 // and the polling loop that waits for the health monitor is not started.
 // The previous monitoring settings are restored when the test finishes.
-func EnableForTest(t testing.TB) {
+func EnableForTest(t TestingT) {
 	t.Helper()
 
 	transferFile := filepath.Join(t.TempDir(), "transferPipe")

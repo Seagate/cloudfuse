@@ -748,6 +748,16 @@ func (suite *utilTestSuite) TestValidatePipeline() {
 
 	err = ValidatePipeline([]string{"libfuse", "xload", "attr_cache", "azstorage"})
 	suite.NoError(err)
+
+	err = ValidatePipeline(
+		[]string{"libfuse", "block_cache", "distributed_cache", "attr_cache", "azstorage"},
+	)
+	suite.NoError(err)
+
+	err = ValidatePipeline(
+		[]string{"libfuse", "block_cache", "distributed_cache", "attr_cache", "s3storage"},
+	)
+	suite.ErrorContains(err, "only supported with azstorage")
 }
 
 func (suite *utilTestSuite) TestUpdatePipeline() {

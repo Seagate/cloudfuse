@@ -459,6 +459,7 @@ func (s3 *S3Storage) CreateFile(options internal.CreateFileOptions) (*handlemap.
 		options.Name,
 		map[string]any{mode: options.Mode.String()},
 	)
+	s3StatsCollector.UpdateStats(stats_manager.Increment, createFile, (int64)(1))
 
 	// increment open file handles count
 	s3StatsCollector.UpdateStats(stats_manager.Increment, openHandles, (int64)(1))
@@ -533,25 +534,40 @@ func (s3 *S3Storage) RenameFile(options internal.RenameFileOptions) error {
 }
 
 // Read file data into the buffer given in options.Data.
+// Returns the number of bytes actually read, which can be less than requested if the object
+// is shorter than its recorded size.
 func (s3 *S3Storage) ReadInBuffer(options *internal.ReadInBufferOptions) (int, error) {
-	//log.Trace("S3Storage::ReadInBuffer : Read %s from %d offset", h.Path, offset)
+	var size int64
+	var path string
+	if options.Handle != nil {
+		size = atomic.LoadInt64(&options.Handle.Size)
+		path = options.Handle.Path
+	} else {
+		// callers without a handle (e.g. xload) pass the path and size directly
+		size = options.Size
+		path = options.Path
+		if len(path) == 0 {
+			log.Err("S3Storage::ReadInBuffer : Path not given for download")
+			return 0, fmt.Errorf("path not given for download")
+		}
+	}
 
-	if options.Offset > atomic.LoadInt64(&options.Handle.Size) {
+	if options.Offset > size {
 		return 0, syscall.ERANGE
 	}
 
 	var dataLen = int64(len(options.Data))
-	if atomic.LoadInt64(&options.Handle.Size) < (options.Offset + int64(len(options.Data))) {
-		dataLen = options.Handle.Size - options.Offset
+	if size < (options.Offset + int64(len(options.Data))) {
+		dataLen = size - options.Offset
 	}
 
 	if dataLen == 0 {
 		return 0, nil
 	}
 
-	err := s3.Storage.ReadInBuffer(
+	length, err := s3.Storage.ReadInBuffer(
 		s3.ctx,
-		options.Handle.Path,
+		path,
 		options.Offset,
 		dataLen,
 		options.Data,
@@ -560,13 +576,13 @@ func (s3 *S3Storage) ReadInBuffer(options *internal.ReadInBufferOptions) (int, e
 	if err != nil {
 		log.Err(
 			"S3Storage::ReadInBuffer : Failed to read %s [%s]",
-			options.Handle.Path,
+			path,
 			err.Error(),
 		)
+		return 0, err
 	}
 
-	length := int(dataLen)
-	return length, err
+	return length, nil
 }
 
 func (s3 *S3Storage) WriteFile(options *internal.WriteFileOptions) (int, error) {
@@ -645,10 +661,17 @@ func (s3 *S3Storage) ReadLink(options internal.ReadLinkOptions) (string, error) 
 	}
 	log.Trace("S3Storage::ReadLink : Read symlink %s", options.Name)
 
-	data, err := s3.Storage.ReadBuffer(s3.ctx, options.Name, 0, 0, true)
+	// Size is the target length from GetAttr. Zero means an empty target.
+	if options.Size <= 0 {
+		return "", nil
+	}
+	// Never download more than the longest target the kernel accepts
+	size := min(options.Size, int64(common.MaxSymlinkTargetLen))
+
+	data, err := s3.Storage.ReadBuffer(s3.ctx, options.Name, 0, size, true)
 	s3.updateConnectionState(err)
 
-	if err != nil {
+	if err == nil {
 		s3StatsCollector.PushEvents(readLink, options.Name, nil)
 		s3StatsCollector.UpdateStats(stats_manager.Increment, readLink, (int64)(1))
 	}

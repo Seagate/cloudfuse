@@ -390,7 +390,17 @@ var mountCmd = &cobra.Command{
 			}
 			pipeline = append(pipeline, "attr_cache")
 
-			if containers, err := getBucketListS3(); len(containers) != 0 && err == nil {
+			if options.DistributedCache.isConfigured() {
+				// distributed_cache only works with azstorage, so don't probe S3
+				if containers, err := getContainerListAzure(); len(containers) != 0 && err == nil {
+					pipeline = append(pipeline, "azstorage")
+				} else {
+					return fmt.Errorf(
+						"failed to initialize new pipeline :: distributed_cache requires azstorage, but no Azure container was found: %v",
+						err,
+					)
+				}
+			} else if containers, err := getBucketListS3(); len(containers) != 0 && err == nil {
 				pipeline = append(pipeline, "s3storage")
 			} else if containers, err = getContainerListAzure(); len(containers) != 0 && err == nil {
 				pipeline = append(pipeline, "azstorage")
@@ -1141,7 +1151,7 @@ func init() {
 		DurationVar(&options.WaitForMount, "wait-for-mount", 5*time.Second, "Let parent process wait for given timeout before exit")
 
 	mountCmd.PersistentFlags().
-		Bool("disable-kernel-cache", false, "Disable kerneel cache, but keep blobfuse cache. Default value false.")
+		Bool("disable-kernel-cache", false, "Disable the kernel cache while retaining Cloudfuse caches. Required when objects can be modified outside Cloudfuse; use attr_cache.timeout-sec to configure attribute freshness.")
 	config.BindPFlag(
 		"disable-kernel-cache",
 		mountCmd.PersistentFlags().Lookup("disable-kernel-cache"),

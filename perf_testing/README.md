@@ -7,47 +7,9 @@ This directory contains the performance system used for two distinct purposes:
 
 The two result sets intentionally have different workloads, retention, and presentation.
 
-## Scheduled runs
+## Status in Cloudfuse
 
-The [Cloudfuse Performance workflow](../.github/workflows/benchmark.yml) serializes all jobs that share the benchmark storage accounts.
-
-| Schedule | Suites | Destination |
-| --- | --- | --- |
-| Monday-Saturday, 04:00 UTC | Developer regression | `/developer/` dashboard |
-| Sunday, 04:00 UTC | Developer regression and public sustained throughput | Public and developer dashboards |
-
-The workflow acquires one X86 runner and one ARM64 runner instead of provisioning a VM for every account/cache profile. Each host is validated, prepared, and built once. The X86 host runs eight profiles sequentially; the ARM64 host runs the two supported block-cache profiles. The architecture jobs are serialized with `max-parallel: 1` to avoid concurrent load on shared benchmark accounts. Profile failures are collected so later profiles still produce diagnostics, but the architecture job fails after all selected profiles finish.
-
-Results are published only for a complete successful `main` run. The two architecture jobs upload raw FIO JSON as `perf-X86` and `perf-ARM64`, then one publisher job updates both histories in a single commit to the `benchmarks` branch. A failed profile or architecture job cannot leave a partial public run.
-
-On initial rollout, a developer-only weekday run adds `/developer/` but preserves the legacy public site. The first successful Sunday public run performs the curated public cutover and removes old generated performance directories while preserving `release/` and issue-metric data. To cut over immediately after merge, manually run the `all` suite on `main` with `publish` enabled.
-
-## Migrate D96 runner pools
-
-The workflows currently use these benchmark profiles while the Gen2 X86 image is prepared:
-
-| Architecture | Azure VM SKU | vCPUs | Memory | Local temporary storage | Expected network ceiling |
-| --- | --- | ---: | ---: | --- | ---: |
-| X86 | `Standard_D96ds_v5` | 96 | 384 GiB | 1 x 3,600 GiB temporary disk | 35,000 Mbps |
-| ARM64 | `Standard_D96pds_v6` | 96 | 384 GiB | 6 x 880 GiB NVMe | 60,000 Mbps |
-
-The planned X86 target remains `Standard_D192ds_v6`: 192 vCPUs, 768 GiB memory, six 1,760 GiB temporary NVMe devices, and up to 82,000 Mbps networking. Switch the workflow SKU and CPU guards only after the new generalized Gen2 image provisions successfully in `1ES.Pool=cloudfuse-benchmark`.
-
-Azure Cobalt ARM `Dpdsv6` and `Dpldsv6` currently stop at 96 vCPUs. There is no `Standard_D192pds_v6`, so “D192 for both architectures” is not a supported one-to-one migration. Keep ARM on D96 for architecture coverage. Running two ARM D96 VMs would be a distributed benchmark with different semantics and must use separate workload IDs and history.
-
-Migrate X86 without resizing the only active runner in place:
-
-1. Check regional `Standard_D192ds_v6` availability and quota for 192 vCPUs, six local NVMe devices, and MANA/accelerated networking.
-2. Create a new runner from the same OS image family and keep kernel, FUSE, FIO 3.36, Microsoft Go, Cloudfuse build flags, sysctls, and network settings aligned with the old runner.
-3. Build RAID0 from the six temporary NVMe devices, format it, mount it under `/mnt` (preferably at `/mnt/localssd`), and make the benchmark user its owner. This storage is ephemeral and must be recreated after host replacement. The workflow accepts a cache directory beneath a dedicated non-root filesystem and requires at least 200 GiB free.
-4. Register the new VM in `1ES.Pool=cloudfuse-benchmark` without removing the D96 runner yet. Ensure benchmark scheduling selects only the D192 runner; do not leave mixed D96/D192 hosts behind the same label.
-5. Verify `nproc` returns 192 and IMDS returns exactly `Standard_D192ds_v6`. The workflow enforces both. The ARM pool remains `1ES.Pool=cloudfuse-benchmark-arm` and is enforced as `Standard_D96pds_v6` with 96 CPUs.
-6. Run public and regression workflows with `publish=false`, inspect the private ZIPs, local-disk capacity, network ratios, and MAD, then run the D192 concurrency sweep described below.
-7. Publish only after no-publish runs pass. Keep the D96 runner available for rollback until at least three matching D192 runs establish the rolling baseline.
-
-Reuse the same Azure accounts, containers, regions, and benchmark configuration during the migration so the VM is the only intentional variable. Existing correctly sized `v4` read fixtures can be reused by D192. Clear local caches before every run as usual.
-
-The dashboards retain D96 and D192 as separate compute profiles. Regression checks also require the same VM SKU, Azure region, configuration hash, and trial count; initial D192 or five-trial results show `insufficient-baseline` rather than comparing against a different profile or three-trial history.
+This harness comes from upstream blobfuse2. Cloudfuse does not run it on a schedule: there is no benchmark GitHub Actions workflow, no dedicated runner pool, and no published dashboard. Run the suites manually on a dedicated Linux VM as described below, and compare results locally. The harness currently targets Azure Storage (`azstorage`) accounts.
 
 ## Run on a standalone benchmark VM
 
@@ -67,13 +29,9 @@ sudo -v
 sudo -n true
 ```
 
-The temporary X86 `Standard_D96ds_v5` profile must report 96 online CPUs. Scheduled X86 and branch-comparison jobs fail before setup when the SKU or `nproc` does not match. Change both guards to `Standard_D192ds_v6` and 192 CPUs as part of the eventual pool migration, never before it. The ARM profile is checked separately as `Standard_D96pds_v6` with 96 online CPUs. The runner also records Azure VM SKU and region from Instance Metadata Service; set `AZURE_VM_SIZE` and `AZURE_REGION` only when IMDS is unavailable for a manual run.
+The runner records Azure VM SKU and region from Instance Metadata Service; set `AZURE_VM_SIZE` and `AZURE_REGION` only when IMDS is unavailable for a manual run.
 
 The runner drops the kernel page cache before every mount using non-interactive `sudo`, so `sudo -n true` must succeed for the entire run. File-cache shutdown clears its dedicated local cache; the runner waits for the Cloudfuse daemon PID file to disappear before remounting or touching that directory, preventing cleanup races between trials. File-cache regression tests should use a local SSD path with at least 200 GiB free. Public tests use block cache only and need little local scratch space, but their persistent Azure fixtures consume 640 GiB in the benchmark container.
-
-For Actions file-cache jobs, the workflow discovers `/mnt/localssd`, `/mnt/azure_nvme_temp`, or `/mnt/resource` when the path is backed by a non-root filesystem with at least 200 GiB free. A subdirectory such as `/mnt/localssd` is valid when its backing mount is `/mnt`; the directory itself does not need to be a mountpoint. The workflow still rejects an OS-disk fallback. D192 local-disk count and device names are otherwise not assumed by the X86 workflow; provision and mount the desired local SSD/RAID in the runner image before benchmarking.
-
-The scheduled ARM64 profiles use block cache only and do not use the VM's local NVMe array. The workflow leaves any image-provisioned ARM temporary-disk mount, such as `/mnt/azure_nvme_temp`, unchanged.
 
 The block-cache benchmark template does not set `max-fuse-threads` or any `block_cache` options. Cloudfuse therefore resolves its runtime defaults for block size, memory pool, prefetch, worker parallelism, prefetch-on-open, and FUSE background requests on each measured host. The template still fixes component selection, authentication mode, error logging, `ignore-open-flags=true`, and a 7,200-second attribute-cache timeout. The secret-redacted generated-config hash is a history boundary, so default-config results are not compared with the earlier explicitly tuned profile.
 
@@ -220,7 +178,7 @@ python3 perf_testing/scripts/run_benchmark.py \
 	--architecture X86 --account-type "$ACCOUNT_TYPE" --cache-mode file_cache
 ```
 
-Each output directory contains `cloudfuse.log`; successful runs also contain `summary.json` and a `raw/` tree with per-trial FIO JSON. A failed invocation writes `failure.json`, and Actions adds `diagnostics/host-state.txt`, `diagnostics/kernel.log`, and a secret-redacted mount config to the same profile directory. The complete architecture result tree is stored as a private ZIP in the separate results account. The original generated config, including its account key, is deleted and is never archived. Print the primary medians and MAD values with:
+Each output directory contains `cloudfuse.log`; successful runs also contain `summary.json` and a `raw/` tree with per-trial FIO JSON. A failed invocation writes `failure.json`. The original generated config, including its account key, is deleted and is never archived. Print the primary medians and MAD values with:
 
 Private ZIP uploads and downloads mount the `results` container through Cloudfuse file cache. Each transfer uses an isolated cache below a mode-0700 temporary directory, enables `sync-to-flush`, waits for Cloudfuse to stop, and then removes the temporary cache and credential-bearing config.
 
@@ -245,135 +203,6 @@ python3 -m http.server 8000 --directory "$SITE_DIR"
 ```
 
 Open `http://localhost:8000/` for the public results and `http://localhost:8000/developer/` for the developer results. Use SSH or VS Code port forwarding instead of exposing port 8000 through the VM network security group.
-
-## Transition the GitHub Pages site
-
-Before merging, verify these repository settings:
-
-- The X86 self-hosted runner label currently resolves only to `Standard_D96ds_v5` hosts exposing 96 online CPUs; after the Gen2 image migration, update this guard and the pool together to `Standard_D192ds_v6` with 192 CPUs. The ARM64 label resolves only to `Standard_D96pds_v6` hosts exposing 96 online CPUs.
-- `STANDARD_ACCOUNT`, `STANDARD_KEY`, `PREMIUM_ACCOUNT`, `PREMIUM_KEY`, `STANDARD_HNS_ACCOUNT`, `STANDARD_HNS_KEY`, `PREMIUM_HNS_ACCOUNT`, `PREMIUM_HNS_KEY`, `BENCH_CONTAINER`, `PERF_RESULTS_ACCOUNT`, and `PERF_RESULTS_KEY` secrets are present.
-- `PERF_RESULTS_ACCOUNT` and `PERF_RESULTS_KEY` identify a separate private account with a container named `results`. Disable anonymous access to this account and container.
-- Every account has a dedicated container named by `BENCH_CONTAINER`, in the same region as its runner.
-- The `performance-benchmark-compare` environment exists with required reviewers. Only trusted same-repository refs should be approved because candidate binaries receive benchmark credentials.
-- GitHub Pages still serves the `benchmarks` branch from its root.
-
-Create a rollback branch before the first publication:
-
-```bash
-git fetch origin benchmarks
-BACKUP_BRANCH="benchmarks-backup-$(date -u +%Y%m%dT%H%M%SZ)"
-git branch "$BACKUP_BRANCH" origin/benchmarks
-git push origin "$BACKUP_BRANCH"
-echo "Rollback branch: $BACKUP_BRANCH"
-```
-
-Test Actions without changing Pages first:
-
-1. Run **Cloudfuse Performance** manually on `main` with `suite=public` and `publish=false`.
-2. Confirm both architecture jobs succeed and retrieve their complete private ZIPs from the `results` container. Together they must contain four public summaries: standard and premium block cache for both architectures.
-3. Verify each public `summary.json` has four benchmarks, five samples per benchmark, positive throughput, approximately 320 GiB per trial, and a network/I/O ratio of at least 0.75.
-4. Run `suite=regression` with `publish=false`. The X86 ZIP must contain eight regression summaries and the ARM64 ZIP two, covering X86 block/file cache, HNS, and ARM64 block cache before unattended publication is enabled.
-
-Scheduled ZIPs use this searchable layout:
-
-```text
-results/benchmark-runs/run-<run-id>-attempt-<attempt>/<arch>/cloudfuse-perf-<arch>-suite-<all|public|regression|scheduled>-status-<success|failure>-run-<run-id>-attempt-<attempt>-sha-<12-char-sha>.zip
-```
-
-For example, retrieve a successful X86 bundle after setting `PERF_RESULTS_ACCOUNT` and `PERF_RESULTS_KEY` in the shell:
-
-```bash
-RUN_ID=<github-run-id>
-ATTEMPT=<attempt>
-SHORT_SHA=<12-character-workflow-commit>
-ARCH=X86
-STATUS=success
-SUITE=public
-BUNDLE="cloudfuse-perf-${ARCH}-suite-${SUITE}-status-${STATUS}-run-${RUN_ID}-attempt-${ATTEMPT}-sha-${SHORT_SHA}.zip"
-REMOTE="benchmark-runs/run-${RUN_ID}-attempt-${ATTEMPT}/${ARCH}/${BUNDLE}"
-
-mkdir -p benchmark-artifacts/perf-${ARCH}
-./perf_testing/scripts/blob_results.sh download ./cloudfuse "/tmp/${BUNDLE}" "$REMOTE"
-unzip -q "/tmp/${BUNDLE}" -d "benchmark-artifacts/perf-${ARCH}"
-```
-
-Useful checks after extracting the ZIPs under `benchmark-artifacts/`:
-
-```bash
-find benchmark-artifacts -name failure.json -print
-mapfile -d '' public_summaries < <(
-	find benchmark-artifacts -path '*/public/summary.json' -print0
-)
-test "${#public_summaries[@]}" -eq 4
-for summary in "${public_summaries[@]}"; do
-	jq -e '
-		.run.suite == "public" and
-		(.benchmarks | length == 4) and
-		all(.benchmarks[];
-			(.samples | length == 5) and
-			(.metrics[.primary_metric].median > 0) and
-			(.metrics.io_gib.median > 319.9) and
-			(.metrics.network_to_io_ratio.median >= 0.75)
-		)
-	' "$summary"
-done
-```
-
-Simulate the Pages migration locally against a copy of the real branch before pushing it:
-
-```bash
-DRY_RUN_SITE=/tmp/cloudfuse-benchmark-migration
-rm -rf "$DRY_RUN_SITE"
-mkdir -p "$DRY_RUN_SITE"
-git archive origin/benchmarks | tar -x -C "$DRY_RUN_SITE"
-
-python3 perf_testing/scripts/publish_benchmarks.py \
-	--results-dir benchmark-artifacts \
-	--site-dir "$DRY_RUN_SITE"
-
-test -f "$DRY_RUN_SITE/index.html"
-test -f "$DRY_RUN_SITE/developer/index.html"
-test -f "$DRY_RUN_SITE/data/public/history.json"
-test -f "$DRY_RUN_SITE/data/developer/history.json"
-test -d "$DRY_RUN_SITE/release"
-test -e "$DRY_RUN_SITE/issueMetric.txt"
-test ! -e "$DRY_RUN_SITE/X86"
-test ! -e "$DRY_RUN_SITE/ARM64"
-test ! -e "$DRY_RUN_SITE/legacy_runs"
-
-python3 -m http.server 8000 --directory "$DRY_RUN_SITE"
-```
-
-The first developer-only publication intentionally installs `/developer/` while preserving the legacy root page. The curated public cutover occurs only when at least one new public result exists. For a controlled cutover, run **Cloudfuse Performance** manually on `main` with `suite=all` and `publish=true` after both no-publish runs pass.
-
-During that first publication, the generated performance paths `X86/`, `ARM64/`, `ARM/`, and `legacy_runs/`, plus the old `_config.yaml`, are removed. `release/`, `issueMetrics/`, and `issueMetric.txt` are preserved. Existing external links to the removed generated paths will return 404; update repository documentation or announce the new root and `/developer/` URLs before cutover if those links are used externally.
-
-After cutover, verify:
-
-```bash
-curl -fsS https://azure.github.io/azure-storage-fuse/ >/dev/null
-curl -fsS https://azure.github.io/azure-storage-fuse/developer/ >/dev/null
-curl -fsS https://azure.github.io/azure-storage-fuse/data/public/history.json | jq '.runs | length'
-curl -fsS https://azure.github.io/azure-storage-fuse/data/developer/history.json | jq '.runs | length'
-git fetch origin benchmarks
-git ls-tree --name-only origin/benchmarks:release/latest
-```
-
-The new workload IDs deliberately start new history series; old generated chart data is not converted. Rolling regression checks report `insufficient-baseline` until at least three matching runs exist. Do not lower the gate just to make the transition green. Establish baselines with repeated runs on unchanged code and unchanged infrastructure, then investigate any high MAD before trusting automatic regression failures.
-
-Fixture schema `v4` starts a new persistent fixture namespace for the four-file public workload. Keep older fixture versions until successful public and developer runs verify `v4` on every account. Then remove only obsolete `.cloudfuse-benchmark-fixtures/v1/`, `v2/`, and `v3/` paths from each dedicated benchmark container to reclaim space. Never run broad container cleanup against a container containing unrelated data.
-
-If the site migration must be rolled back, use a clean checkout to revert the generated publication commit on the `benchmarks` branch:
-
-```bash
-git fetch origin benchmarks
-git switch -C benchmarks origin/benchmarks
-git log --oneline -5
-git revert <publication-commit>
-git push origin benchmarks
-```
-
-Keep the backup branch until the new scheduled runs, release-version lookup, and public/developer URLs have been stable for several cycles. Avoid force-pushing the backup over `benchmarks`; a revert preserves the migration and rollback audit trail.
 
 ## Public benchmark
 
@@ -427,30 +256,20 @@ The metadata primary metric is `operations_per_second`, displayed as ops/s. `ope
 
 Each benchmark publishes its median, median absolute deviation, minimum, maximum, p99 latency, sync latency when present, network traffic, and workload parameters. Raw per-trial FIO JSON, Cloudfuse logs, and redacted configs remain in private ZIPs in the results account and are not copied to GitHub Pages.
 
-Before publication, each new result is compared with the last five matching `main` runs. This includes the weekly public sustained-throughput suite. At least three historical runs are required. The default gate is 10% for throughput, IOPS, or operation rate and 20% for p99 latency when that metric exists, widened to three times observed MAD when necessary. A confirmed regression is published, stored with private publisher diagnostics, and then fails the workflow so repository notifications identify it.
+Before publication, each new result is compared with the last five matching `main` runs. This includes the weekly public sustained-throughput suite. At least three historical runs are required. The default gate is 10% for throughput, IOPS, or operation rate and 20% for p99 latency when that metric exists, widened to three times observed MAD when necessary.
 
 ## Compare a branch before a PR
 
-Run the **Compare Branch Performance** workflow from the `main` workflow definition and provide a trusted same-repository branch, tag, or commit as `target_ref`.
+Run the same suite (for example `quick`) with the baseline and candidate binaries on the same host and storage account, alternating which runs first, then compare the two `summary.json` files:
 
-The workflow:
-
-1. Checks out the stable harness from `main`.
-2. Builds baseline and candidate directly with `go build`.
-3. Runs the representative `quick` suite for both binaries on the same X86 host and storage account.
-4. Alternates baseline-first and candidate-first ordering between workflow runs.
-5. Writes a comparison table to the job summary.
-6. Stores one private ZIP containing `comparison.html`, compact JSON, summaries, raw FIO output, Cloudfuse logs, metadata, and a redacted mount config.
-
-Comparison ZIPs use this layout:
-
-```text
-results/benchmark-comparisons/run-<run-id>-attempt-<attempt>/cloudfuse-compare-X86-<account-type>-<cache-mode>-status-<pass|regression|failure>-run-<run-id>-attempt-<attempt>-sha-<12-char-candidate-sha>.zip
+```bash
+python3 perf_testing/scripts/compare_benchmarks.py \
+	--baseline "$RESULT_ROOT/baseline/summary.json" \
+	--candidate "$RESULT_ROOT/candidate/summary.json" \
+	--output-dir "$RESULT_ROOT/comparison"
 ```
 
-The comparison defaults to a 10% throughput, IOPS, or operation-rate threshold and a 20% p99-latency threshold when available. A metric's effective threshold expands to three times the observed median absolute deviation to avoid classifying noisy samples as regressions. Enable `fail_on_regression` when the workflow should act as a gate.
-
-Candidate binaries receive benchmark account credentials. Create the `performance-benchmark-compare` GitHub environment, configure required reviewers on it, and approve only trusted revisions. Scheduled `main` benchmarks do not use this environment, so they remain unattended.
+The comparison defaults to a 10% throughput, IOPS, or operation-rate threshold and a 20% p99-latency threshold when available. A metric's effective threshold expands to three times the observed median absolute deviation to avoid classifying noisy samples as regressions.
 
 ## Adding or changing a workload
 

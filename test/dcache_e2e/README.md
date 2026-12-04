@@ -91,8 +91,8 @@ The node-failure test waits for StatefulSet `cache-sample` to recover by
 default; override it with `-cacheserver-statefulset` when using a different
 Cache resource name.
 
-## Pipeline integration
+## CI integration
 
-Wired from
-[azure-pipeline-templates/dist-cache-e2e.yml](../../azure-pipeline-templates/dist-cache-e2e.yml).
-The template deploys the in-cluster dependencies and runs only this package.
+Cloudfuse does not run this suite in CI yet. Use the helper scripts in
+[test/scripts/dcache](../scripts/dcache/README.md) to deploy the in-cluster
+dependencies, then run only this package.

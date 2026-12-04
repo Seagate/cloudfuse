@@ -4628,7 +4628,7 @@ func (suite *fileCacheTestSuite) TestValidateObjectName() {
 	}
 
 	// Names that escape or leave and re-enter the cache root are invalid. So are names with a
-	// backslash, which Azure Storage treats as '/'.
+	// backslash, which some cloud storage (e.g. Azure Storage) treats as '/'.
 	invalidNames := []string{
 		"..",
 		"../file",
@@ -4679,7 +4679,7 @@ func (suite *fileCacheTestSuite) TestRenameFilePathTraversal() {
 	suite.assert.Error(err)
 	suite.assert.Equal(syscall.EINVAL, err)
 
-	// Azure Storage treats '\' as '/', so a backslash name is rejected and never reaches storage.
+	// Backslash names are rejected, so they never reach cloud storage or the local cache.
 	backslash := `..\` + filepath.Base(victim)
 	err = suite.fileCache.RenameFile(internal.RenameFileOptions{Src: src, Dst: backslash})
 	suite.assert.Equal(syscall.EINVAL, err)

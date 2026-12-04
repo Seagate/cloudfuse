@@ -5,9 +5,9 @@ deploy the [DACS](https://github.com/Azure/dacs) cache-server via its
 Helm chart, and deploy cloudfuse in-cluster for the dedicated `dcache_e2e`
 suite.
 
-The required subset is invoked from `azure-pipeline-templates/dist-cache-e2e.yml`
-in the nightly build, but the scripts are self-contained enough to run locally
-for iterative debugging.
+Cloudfuse does not run this suite in CI yet. The scripts are self-contained
+and meant to be run locally (or from a future GitHub Actions workflow) for
+iterative debugging.
 
 ## Files
 
@@ -41,9 +41,9 @@ for iterative debugging.
 # 4. Build the in-cluster cloudfuse image from the current tree, then deploy
 #    the pod driven by test/dcache_e2e/. deploy-cloudfuse.sh does NOT pull;
 #    the image must already exist in the local docker daemon.
-(cd docker && ./buildcontainer.sh Dockerfile x86_64)
+(cd docker && ./buildcontainer.sh Dockerfile)
 ver=$(./cloudfuse --version | cut -d ' ' -f 3)
-export CLOUDFUSE_IMAGE="cloudfuse-x86_64.${ver}"
+export CLOUDFUSE_IMAGE="cloudfuse.${ver}"
 export STO_ACC_NAME=<account>
 export STO_ACC_KEY=<key>
 export containerName=<container>

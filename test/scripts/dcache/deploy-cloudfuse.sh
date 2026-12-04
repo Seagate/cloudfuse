@@ -3,7 +3,7 @@
 # Deploy the in-cluster cloudfuse pod that test/dcache_e2e/... drives.
 # Renders docker/k8s/cloudfuse-dist-cache-deployment.yaml.tmpl via envsubst,
 # side-loads the image into every kind node, applies, waits for rollout.
-# Shared entry point for the ADO pipeline and local runs.
+# Shared entry point for CI and local runs.
 #
 # The image referenced by CLOUDFUSE_IMAGE must already be present in the
 # local docker daemon (built via docker/buildcontainer.sh); this script does
@@ -31,7 +31,7 @@ fi
 
 # --- Required inputs -------------------------------------------------------
 
-: "${CLOUDFUSE_IMAGE:?ERROR: CLOUDFUSE_IMAGE is empty (expected full ref, e.g. myacr.azurecr.io/cloudfuse:2.5.4)}"
+: "${CLOUDFUSE_IMAGE:?ERROR: CLOUDFUSE_IMAGE is empty (expected full ref, e.g. cloudfuse.2.4.2 as built by docker/buildcontainer.sh)}"
 : "${STO_ACC_NAME:?ERROR: STO_ACC_NAME is empty}"
 : "${STO_ACC_KEY:?ERROR: STO_ACC_KEY is empty}"
 

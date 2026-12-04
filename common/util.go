@@ -666,6 +666,15 @@ func ValidatePipeline(pipeline []string) error {
 		ComponentInPipeline(pipeline, "file_cache") {
 		return fmt.Errorf("mount: file-cache and distributed-cache cannot be used together")
 	}
+
+	// distributed_cache keys its cache on the Azure account and container, and relies on
+	// azstorage ETags to populate it
+	if ComponentInPipeline(pipeline, "distributed_cache") &&
+		ComponentInPipeline(pipeline, "s3storage") {
+		return fmt.Errorf(
+			"mount: distributed-cache is only supported with azstorage, not s3storage",
+		)
+	}
 	return nil
 }
 

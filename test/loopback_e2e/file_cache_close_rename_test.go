@@ -86,7 +86,7 @@ loopbackfs:
 `
 
 // TestFileCacheCloseRenameDoesNotHang mounts cloudfuse over loopbackfs with direct_io and a zero
-// file-cache timeout, matching the AKS workload that deadlocked file_cache: bursts of closes on a
+// file-cache timeout, matching the reported upstream workload that deadlocked file_cache: bursts of closes on a
 // shared file, concurrent opens, and small files that are written, fsynced, closed and renamed over
 // reused names. Every close and rename queues local cache cleanup. The test fails if file operations
 // stop making progress, and reports the hung daemon's file-cache goroutines.

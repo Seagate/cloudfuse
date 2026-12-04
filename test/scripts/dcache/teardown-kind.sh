@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# Best-effort teardown for the distributed_cache nightly E2E stage. Intended to be
-# called from an ADO step with condition: always(), so it MUST NOT abort on
+# Best-effort teardown for the distributed_cache E2E stage. Intended to be
+# called from an always-run cleanup step, so it MUST NOT abort on
 # any single failure -- hence `set +e` instead of `set -euo pipefail`.
 
 set +e
