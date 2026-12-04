@@ -249,6 +249,17 @@ func NormalizeObjectName(name string) string {
 	return strings.ReplaceAll(name, "\\", "/")
 }
 
+// IsValidObjectName rejects absolute paths, paths that escape the mount root, and names
+// containing a backslash. Azure Storage treats '\' as '/' and then resolves "." and ".."
+// segments, so such a name would be stored under a different path, possibly outside the
+// container. An empty name refers to the mount root.
+func IsValidObjectName(name string) bool {
+	if name == "" {
+		return true
+	}
+	return !strings.ContainsRune(name, '\\') && filepath.IsLocal(name)
+}
+
 // Encrypt given data using the key provided
 func EncryptData(plainData []byte, password *memguard.Enclave) ([]byte, error) {
 	if password == nil {
@@ -410,6 +421,17 @@ type BitMap64 uint64
 // IsSet : Check whether the given bit is set or not
 func (bm *BitMap64) IsSet(bit uint64) bool {
 	return (atomic.LoadUint64((*uint64)(bm)) & (1 << bit)) != 0
+}
+
+// IsAnySet : Check whether any of the given bits is set, reading the bitmap only once
+func (bm *BitMap64) IsAnySet(bits ...uint64) bool {
+	loaded := atomic.LoadUint64((*uint64)(bm))
+	for _, bit := range bits {
+		if (loaded & (1 << bit)) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Set : Set the given bit in bitmap
@@ -635,6 +657,15 @@ func ValidatePipeline(pipeline []string) error {
 		return fmt.Errorf("mount: block-cache and xload cannot be used together")
 	}
 
+	if ComponentInPipeline(pipeline, "distributed_cache") &&
+		ComponentInPipeline(pipeline, "xload") {
+		return fmt.Errorf("mount: distributed-cache and xload cannot be used together")
+	}
+
+	if ComponentInPipeline(pipeline, "distributed_cache") &&
+		ComponentInPipeline(pipeline, "file_cache") {
+		return fmt.Errorf("mount: file-cache and distributed-cache cannot be used together")
+	}
 	return nil
 }
 

@@ -165,6 +165,24 @@ func (suite *utilTestSuite) TestBitmapReset() {
 	suite.assert.False(ok)
 }
 
+func (suite *utilTestSuite) TestBitmapIsAnySet() {
+	var bitmap BitMap64
+
+	suite.assert.False(bitmap.IsAnySet())
+	suite.assert.False(bitmap.IsAnySet(1, 3))
+
+	bitmap.Set(3)
+	suite.assert.True(bitmap.IsAnySet(3))
+	suite.assert.True(bitmap.IsAnySet(1, 3))
+	suite.assert.False(bitmap.IsAnySet(1, 2))
+
+	bitmap.Set(63)
+	suite.assert.True(bitmap.IsAnySet(0, 63))
+
+	bitmap.Clear(3)
+	suite.assert.False(bitmap.IsAnySet(1, 3))
+}
+
 func (suite *utilTestSuite) TestIsMountActiveNoMount() {
 	// Only test on Linux
 	if runtime.GOOS == "windows" {
@@ -614,6 +632,62 @@ func (suite *utilTestSuite) TestCRC64() {
 	crc1 := GetCRC64(data, len(data))
 
 	suite.assert.NotEqual(crc, crc1)
+}
+
+func (suite *utilTestSuite) TestIsValidObjectNameValid() {
+	validNames := []string{
+		"",
+		"file",
+		"dir/file",
+		"a/b/c/file.txt",
+		"a/./b",
+		".hidden",
+		"file with spaces",
+		"a..b",
+		"..file",
+		"file..",
+	}
+
+	for _, name := range validNames {
+		suite.assert.True(IsValidObjectName(name), "expected %q to be valid", name)
+	}
+}
+
+func (suite *utilTestSuite) TestIsValidObjectNameInvalid() {
+	invalidNames := []string{
+		"..",
+		"../file",
+		"../../etc/crontab",
+		"a/../../escape",
+		"a/b/../../../escape",
+		"/etc/crontab",
+		"/absolute",
+		`../dir\file`,
+	}
+
+	for _, name := range invalidNames {
+		suite.assert.False(IsValidObjectName(name), "expected %q to be invalid", name)
+	}
+}
+
+// TestIsValidObjectNameBackslash verifies that names containing a backslash are rejected.
+// Azure Storage treats '\' as '/', so `dir\file` would be stored as dir/file and
+// `..\..\etc\crontab` would resolve outside the mount root.
+func (suite *utilTestSuite) TestIsValidObjectNameBackslash() {
+	invalidNames := []string{
+		`\`,
+		`dir\file`,
+		`PRQ\STUV`,
+		`..\..\etc\crontab`,
+		`..\container-b\file`,
+		`a/b\c`,
+		`\leading`,
+		`trailing\`,
+	}
+
+	for _, name := range invalidNames {
+		suite.assert.False(IsValidObjectName(name), "expected %q to be invalid", name)
+	}
 }
 
 func (suite *utilTestSuite) TestGetMD5() {

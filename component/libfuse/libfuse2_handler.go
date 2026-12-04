@@ -112,13 +112,50 @@ func validateObjectPathLength(name string) error {
 	return nil
 }
 
-func normalizeFusePath(path string) (string, int) {
-	name := trimFusePath(path)
-	name = common.NormalizeObjectName(name)
+// isValidObjectName reports whether name may be passed to the next component.
+// It rejects absolute paths, paths that escape the mount root, and (on Linux) names that
+// contain a backslash, which cloud storage would treat as a path separator and so store
+// under a different path, possibly outside the container.
+func isValidObjectName(name string) bool {
+	if runtime.GOOS != "windows" {
+		return common.IsValidObjectName(name)
+	}
+	// On Windows, filepath.IsLocal (used by common.IsValidObjectName) also rejects reserved
+	// device names (e.g. "con", "aux.c") and colons, which may be valid object names in the
+	// bucket, so check containment with the slash-separated semantics of object names instead.
+	if name == "" {
+		return true
+	}
+	if strings.ContainsRune(name, '\\') || path.IsAbs(name) {
+		return false
+	}
+	cleaned := path.Clean(name)
+	return cleaned != ".." && !strings.HasPrefix(cleaned, "../")
+}
+
+// parseFusePath converts a path received from FUSE into an object name.
+// On Windows, backslashes are converted to forward slashes, since a backslash cannot be part of a
+// file name there. On Linux a backslash is a valid file name character, but cloud storage treats it
+// as a path separator, so such names are rejected instead of being silently remapped.
+// invalidErrno is returned when the name is not a valid object name.
+func parseFusePath(fusePath string, invalidErrno int) (string, int) {
+	name := trimFusePath(fusePath)
+	if runtime.GOOS == "windows" {
+		name = common.NormalizeObjectName(name)
+	}
+	if !isValidObjectName(name) {
+		return name, invalidErrno
+	}
 	if err := validateObjectPathLength(name); err != nil {
 		return name, fuseErrnoFromError(err)
 	}
 	return name, 0
+}
+
+// normalizeFusePath converts a path received from FUSE into an object name, returning EINVAL for
+// names that are not valid object names.
+func normalizeFusePath(fusePath string) (string, int) {
+	return parseFusePath(fusePath, -fuse.EINVAL)
 }
 
 func fileModeFromFuse(mode uint32) os.FileMode {
@@ -361,10 +398,9 @@ func (cf *CgofuseFS) Destroy() {
 // Getattr retrieves the file attributes at the path and fills them in stat.
 func (cf *CgofuseFS) Getattr(path string, stat *fuse.Stat_t, fh uint64) int {
 	// TODO: Currently not using filehandle
-	name, errno := normalizeFusePath(path)
-	if errno != 0 {
-		return errno
-	}
+	// A name that is not a valid object name (e.g. one containing a backslash on Linux) can never
+	// exist in the bucket, so report it as not found.
+	name, errno := parseFusePath(path, -fuse.ENOENT)
 
 	// Don't log these by default, as it noticeably affects performance
 	// log.Trace("Libfuse::Getattr : %s", name)
@@ -381,6 +417,10 @@ func (cf *CgofuseFS) Getattr(path string, stat *fuse.Stat_t, fh uint64) int {
 		stat.Ctim = stat.Mtim
 		stat.Ino = inodeForPath(name)
 		return 0
+	}
+
+	if errno != 0 {
+		return errno
 	}
 
 	// TODO: How does this work if we trim the path?
@@ -747,6 +787,7 @@ func (cf *CgofuseFS) Create(path string, flags int, mode uint32) (int, uint64) {
 		name,
 		map[string]any{md: fs.FileMode(mode)},
 	)
+	libfuseStatsCollector.UpdateStats(stats_manager.Increment, createFile, (int64)(1))
 
 	// increment open file handles count
 	libfuseStatsCollector.UpdateStats(stats_manager.Increment, openHandles, (int64)(1))
@@ -1158,7 +1199,13 @@ func (cf *CgofuseFS) Symlink(target string, newpath string) int {
 	if errno != 0 {
 		return errno
 	}
-	targetPath := common.NormalizeObjectName(target)
+	// The target is stored as link content, so only the link name is validated.
+	// On Windows, convert the separators of the target to forward slashes. On Linux a backslash
+	// is a valid file name character, so the target is stored unchanged.
+	targetPath := target
+	if runtime.GOOS == "windows" {
+		targetPath = common.NormalizeObjectName(target)
+	}
 	log.Trace("Libfuse::Symlink : Received for %s -> %s", name, targetPath)
 
 	err := fuseFS.NextComponent().
@@ -1187,23 +1234,48 @@ func (cf *CgofuseFS) Readlink(path string) (int, string) {
 	}
 	log.Trace("Libfuse::Readlink : Received for %s", name)
 
-	linkSize := int64(0)
 	attr, err := fuseFS.NextComponent().GetAttr(internal.GetAttrOptions{Name: name})
-	if err == nil && attr != nil {
-		linkSize = attr.Size
+	if err != nil {
+		log.Err(
+			"Libfuse::Readlink : error getting attributes of link file %s [%s]",
+			name,
+			err.Error(),
+		)
+		return fuseErrnoFromError(err), ""
+	}
+	if attr == nil {
+		log.Err("Libfuse::Readlink : no attributes returned for link file %s", name)
+		return -fuse.EIO, ""
+	}
+
+	// The kernel does not accept a link target longer than PATH_MAX - 1, so do not download one.
+	if attr.Size > common.MaxSymlinkTargetLen {
+		log.Err(
+			"Libfuse::Readlink : link target of %s is %d bytes, max allowed is %d",
+			name,
+			attr.Size,
+			common.MaxSymlinkTargetLen,
+		)
+		return -fuse.ENAMETOOLONG, ""
 	}
 
 	targetPath, err := fuseFS.NextComponent().
-		ReadLink(internal.ReadLinkOptions{Name: name, Size: linkSize})
+		ReadLink(internal.ReadLinkOptions{Name: name, Size: attr.Size})
 	if err != nil {
 		log.Err("Libfuse::Readlink : error reading link file %s [%s]", name, err.Error())
-		return fuseErrnoFromError(err), targetPath
+		return fuseErrnoFromError(err), ""
 	}
 
-	// Don't think we need when with using cgofuse
-	// data := (*[1 << 30]byte)(unsafe.Pointer(buf))
-	// copy(data, targetPath)
-	// data[len(targetPath)] = 0
+	// Do not trust the next component to have honoured Size.
+	if len(targetPath) > common.MaxSymlinkTargetLen {
+		log.Err(
+			"Libfuse::Readlink : link target of %s is %d bytes, max allowed is %d",
+			name,
+			len(targetPath),
+			common.MaxSymlinkTargetLen,
+		)
+		return -fuse.ENAMETOOLONG, ""
+	}
 
 	libfuseStatsCollector.PushEvents(readLink, name, map[string]any{trgt: targetPath})
 	libfuseStatsCollector.UpdateStats(stats_manager.Increment, readLink, (int64)(1))

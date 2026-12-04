@@ -99,6 +99,9 @@ var storageTestConfigurationParameters storageTestConfiguration
 
 var ctx = context.Background()
 
+// invalidStorageName contains a control character that Azure Storage rejects as an invalid URI.
+const invalidStorageName = "invalid-\x01-name"
+
 const MB = 1024 * 1024
 const GB = 1024 * MB
 
@@ -2533,7 +2536,7 @@ func (s *blockBlobTestSuite) TestReadLink() {
 	err = s.az.CreateLink(internal.CreateLinkOptions{Name: name, Target: target})
 	s.assert.NoError(err)
 
-	read, err := s.az.ReadLink(internal.ReadLinkOptions{Name: name})
+	read, err := s.az.ReadLink(internal.ReadLinkOptions{Name: name, Size: int64(len(target))})
 	s.assert.NoError(err)
 	s.assert.Equal(target, read)
 }
@@ -2557,7 +2560,7 @@ func (s *blockBlobTestSuite) TestReadLinkDisabled() {
 	// Setup
 	name := generateFileName()
 
-	_, err := s.az.ReadLink(internal.ReadLinkOptions{Name: name})
+	_, err := s.az.ReadLink(internal.ReadLinkOptions{Name: name, Size: 1})
 	s.assert.Error(err)
 	s.assert.EqualValues(syscall.ENOENT, err)
 }
@@ -2975,6 +2978,17 @@ func (s *blockBlobTestSuite) TestGetAttrError() {
 	}
 }
 
+func (s *blockBlobTestSuite) TestGetAttrInvalidName() {
+	defer s.cleanupTest()
+	blockBlob := s.az.storage.(*BlockBlob)
+
+	_, err := blockBlob.getAttrUsingRest(ctx, invalidStorageName)
+	s.assert.ErrorIs(err, syscall.EINVAL)
+
+	_, err = blockBlob.getAttrUsingList(ctx, invalidStorageName)
+	s.assert.ErrorIs(err, syscall.EINVAL)
+}
+
 // If support for chown or chmod are ever added to blob, add tests for error cases and modify the following tests.
 func (s *blockBlobTestSuite) TestChmod() {
 	defer s.cleanupTest()
@@ -3286,7 +3300,8 @@ func (s *blockBlobTestSuite) TestFlushFileUpdateChunkedFile() {
 	s.assert.NoError(err)
 
 	h.CacheObj.BlockOffsetList.BlockList[1].Data = make([]byte, blockSize)
-	err = s.az.storage.ReadInBuffer(ctx,
+	n, err := s.az.storage.ReadInBuffer(
+		ctx,
 		name,
 		int64(blockSize),
 		int64(blockSize),
@@ -3294,6 +3309,7 @@ func (s *blockBlobTestSuite) TestFlushFileUpdateChunkedFile() {
 		nil,
 	)
 	s.assert.NoError(err)
+	s.assert.Equal(blockSize, n)
 	copy(h.CacheObj.BlockOffsetList.BlockList[1].Data[MB:2*MB+MB], updatedBlock)
 	h.CacheObj.BlockList[1].Flags.Set(common.DirtyBlock)
 
@@ -3343,7 +3359,8 @@ func (s *blockBlobTestSuite) TestFlushFileTruncateUpdateChunkedFile() {
 	// truncate block
 	h.CacheObj.BlockOffsetList.BlockList[1].Data = make([]byte, blockSize/2)
 	h.CacheObj.BlockOffsetList.BlockList[1].EndIndex = int64(blockSize + blockSize/2)
-	err = s.az.storage.ReadInBuffer(ctx,
+	n, err := s.az.storage.ReadInBuffer(
+		ctx,
 		name,
 		int64(blockSize),
 		int64(blockSize)/2,
@@ -3351,6 +3368,7 @@ func (s *blockBlobTestSuite) TestFlushFileTruncateUpdateChunkedFile() {
 		nil,
 	)
 	s.assert.NoError(err)
+	s.assert.Equal(blockSize/2, n)
 	h.CacheObj.BlockList[1].Flags.Set(common.DirtyBlock)
 
 	// remove 2 blocks
@@ -4410,9 +4428,10 @@ func (s *blockBlobTestSuite) TestInvalidMD5OnReadNoVaildate() {
 // 	s.assert.EqualValues(data, fileData)
 
 // 	buf := make([]byte, len(data))
-// 	err = s.az.storage.ReadInBuffer(ctx, name, 0, int64(len(data)), buf, nil)
-// 	s.assert.Nil(err)
-// 	s.assert.EqualValues(data, buf)
+// 	n, err := s.az.storage.ReadInBuffer(ctx, name, 0, int64(len(data)), buf, nil)
+// 	s.assert.NoError(err)
+// 	s.assert.Equal(len(data), n)
+// 	s.assert.Equal(data, buf)
 
 // 	rbuf, err := s.az.storage.ReadBuffer(name, 0, int64(len(data)))
 // 	s.assert.Nil(err)

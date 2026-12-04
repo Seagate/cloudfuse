@@ -39,6 +39,7 @@ import (
 	"github.com/Seagate/cloudfuse/common/log"
 	"github.com/Seagate/cloudfuse/internal"
 	"github.com/Seagate/cloudfuse/internal/handlemap"
+	"github.com/Seagate/cloudfuse/internal/stats_manager"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/suite"
@@ -310,6 +311,10 @@ func testGetAttrErrors(suite *libfuseTestSuite) {
 
 	suite.mock.EXPECT().GetAttr(option).Return(nil, errors.New("boom"))
 	suite.assert.Equal(-fuse.EIO, cfuseFS.Getattr("/"+name, buf, 0))
+
+	// e.g. Azure Storage rejecting the name with HTTP 400
+	suite.mock.EXPECT().GetAttr(option).Return(nil, syscall.EINVAL)
+	suite.assert.Equal(-fuse.EINVAL, cfuseFS.Getattr("/"+name, buf, 0))
 }
 
 func testFuseErrnoFromError(suite *libfuseTestSuite) {
@@ -996,6 +1001,14 @@ func testRmDirError(suite *libfuseTestSuite) {
 	suite.assert.Equal(-fuse.EIO, err)
 }
 
+func testRmDirInvalidPath(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+
+	// The mock fails the test if IsDirEmpty or DeleteDir is called.
+	err := cfuseFS.Rmdir("/../escape")
+	suite.assert.Equal(-fuse.EINVAL, err)
+}
+
 func testRmDirNotExists(suite *libfuseTestSuite) {
 	defer suite.cleanupTest()
 	name := "path"
@@ -1067,6 +1080,61 @@ func testCreateError(suite *libfuseTestSuite) {
 
 	err, _ := cfuseFS.Create(path, 0, uint32(mode))
 	suite.assert.Equal(-fuse.EIO, err)
+}
+
+// enableLibfuseStats turns on stats collection for the test and returns the libfuse collector.
+func enableLibfuseStats(suite *libfuseTestSuite) *stats_manager.StatsCollector {
+	stats_manager.EnableForTest(suite.T())
+	prev := libfuseStatsCollector
+	libfuseStatsCollector = stats_manager.NewStatsCollector(suite.libfuse.Name())
+	suite.T().Cleanup(func() { libfuseStatsCollector = prev })
+	return libfuseStatsCollector
+}
+
+func testCreateUpdatesStats(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	collector := enableLibfuseStats(suite)
+	name := "path"
+	mode := fs.FileMode(0775)
+	options := internal.CreateFileOptions{Name: name, Mode: mode}
+	suite.mock.EXPECT().CreateFile(options).Return(&handlemap.Handle{}, nil)
+
+	err, fh := cfuseFS.Create("/"+name, 0, uint32(mode))
+	suite.assert.Equal(0, err)
+	defer handlemap.Delete(handlemap.HandleID(fh))
+
+	stats := collector.StopAndGetStats()
+	suite.assert.Equal(int64(1), stats[createFile])
+	suite.assert.Equal(int64(1), stats[openHandles])
+}
+
+func testCreateErrorDoesNotUpdateStats(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	collector := enableLibfuseStats(suite)
+	name := "path"
+	mode := fs.FileMode(0775)
+	options := internal.CreateFileOptions{Name: name, Mode: mode}
+	suite.mock.EXPECT().
+		CreateFile(options).
+		Return(&handlemap.Handle{}, errors.New("failed to create file"))
+
+	err, _ := cfuseFS.Create("/"+name, 0, uint32(mode))
+	suite.assert.Equal(-fuse.EIO, err)
+
+	stats := collector.StopAndGetStats()
+	suite.assert.NotContains(stats, createFile)
+	suite.assert.NotContains(stats, openHandles)
+}
+
+func testCreateInvalidArgument(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	options := internal.CreateFileOptions{Name: "path", Mode: 0600}
+	suite.mock.EXPECT().
+		CreateFile(options).
+		Return(nil, errors.Join(syscall.EINVAL, errors.New("DFS rejected permissions")))
+
+	err, _ := cfuseFS.Create("/path", 0, 0600)
+	suite.assert.Equal(-fuse.EINVAL, err)
 }
 
 func testCreateErrorExists(suite *libfuseTestSuite) {
@@ -1506,6 +1574,92 @@ func testRenameDirEnametoolong(suite *libfuseTestSuite) {
 	suite.assert.Equal(-fuse.ENAMETOOLONG, err)
 }
 
+func testRenameInvalidPath(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+
+	// The mock fails the test if any component method is called.
+	suite.assert.Equal(-fuse.EINVAL, cfuseFS.Rename("/../escape", "/file"))
+	suite.assert.Equal(-fuse.EINVAL, cfuseFS.Rename("/file", "/../escape"))
+}
+
+func testRenameBackslashName(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	dst := `/..\..\etc\crontab`
+
+	// Cloud storage treats '\' as '/', so this name would resolve outside the mount root.
+	// On Windows the backslashes are converted to '/', which escapes the mount root as well.
+	// The mock fails the test if any component method is called.
+	suite.assert.Equal(-fuse.EINVAL, cfuseFS.Rename("/src", dst))
+	suite.assert.Equal(-fuse.EINVAL, cfuseFS.Rename(dst, "/src"))
+}
+
+// testBackslashNameRejected verifies that on Linux no callback passes a name containing a
+// backslash to the next component. Cloud storage treats '\' as '/', so such a name would be
+// stored under a different path, possibly outside the container. The mock fails the test if any
+// component method is called.
+func testBackslashNameRejected(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	if runtime.GOOS == "windows" {
+		suite.T().Skip("on Windows a backslash is a path separator and is converted to '/'")
+	}
+	for _, name := range []string{`PRQ\STUV`, `..\container-b\file`, `dir/a\b`} {
+		path := "/" + name
+
+		suite.assert.Equal(-fuse.ENOENT, cfuseFS.Getattr(path, &fuse.Stat_t{}, 0), name)
+		suite.assert.Equal(-fuse.EINVAL, cfuseFS.Mkdir(path, 0775), name)
+		errno, _ := cfuseFS.Create(path, 0, 0775)
+		suite.assert.Equal(-fuse.EINVAL, errno, name)
+		suite.assert.Equal(-fuse.EINVAL, cfuseFS.Symlink("target", path), name)
+		errno, _ = cfuseFS.Open(path, 0)
+		suite.assert.Equal(-fuse.EINVAL, errno, name)
+		errno, _ = cfuseFS.Opendir(path)
+		suite.assert.Equal(-fuse.EINVAL, errno, name)
+		suite.assert.Equal(-fuse.EINVAL, cfuseFS.Unlink(path), name)
+		suite.assert.Equal(-fuse.EINVAL, cfuseFS.Rmdir(path), name)
+		suite.assert.Equal(-fuse.EINVAL, cfuseFS.Truncate(path, 0, 0), name)
+		suite.assert.Equal(-fuse.EINVAL, cfuseFS.Chmod(path, 0644), name)
+		errno, _ = cfuseFS.Readlink(path)
+		suite.assert.Equal(-fuse.EINVAL, errno, name)
+		suite.assert.Equal(-fuse.EINVAL, cfuseFS.Fsyncdir(path, false, 0), name)
+	}
+}
+
+// testParseFusePathBackslash verifies that a backslash is a path separator on Windows and is
+// rejected elsewhere.
+func testParseFusePathBackslash(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	name, errno := normalizeFusePath(`/dir\file`)
+	if runtime.GOOS == "windows" {
+		suite.assert.Equal(0, errno)
+		suite.assert.Equal("dir/file", name)
+	} else {
+		suite.assert.Equal(-fuse.EINVAL, errno)
+	}
+
+	// Names that escape the mount root are rejected everywhere
+	_, errno = normalizeFusePath("/a/../../b")
+	suite.assert.Equal(-fuse.EINVAL, errno)
+	_, errno = normalizeFusePath("/a/../b")
+	suite.assert.Equal(0, errno)
+}
+
+// testSymlinkBackslashTarget verifies that a symlink target is stored unchanged on Linux (only the
+// link name is validated), and with forward slashes on Windows.
+func testSymlinkBackslashTarget(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	name := "link"
+	target := `..\dir\file`
+	expected := target
+	if runtime.GOOS == "windows" {
+		expected = "../dir/file"
+	}
+	suite.mock.EXPECT().
+		CreateLink(internal.CreateLinkOptions{Name: name, Target: expected}).
+		Return(nil)
+
+	suite.assert.Equal(0, cfuseFS.Symlink(target, "/"+name))
+}
+
 func testSymlink(suite *libfuseTestSuite) {
 	defer suite.cleanupTest()
 	name := "path"
@@ -1575,6 +1729,96 @@ func testReadLinkNotExists(suite *libfuseTestSuite) {
 
 	err, target := cfuseFS.Readlink(path)
 	suite.assert.Equal(-fuse.ENOENT, err)
+	suite.assert.Empty(target)
+}
+
+func testReadLinkEmpty(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	name := "path"
+	suite.mock.EXPECT().
+		GetAttr(internal.GetAttrOptions{Name: name}).
+		Return(&internal.ObjAttr{}, nil)
+	suite.mock.EXPECT().ReadLink(internal.ReadLinkOptions{Name: name}).Return("", nil)
+
+	err, target := cfuseFS.Readlink("/" + name)
+	suite.assert.Equal(0, err)
+	suite.assert.Empty(target)
+}
+
+func testReadLinkMaxTarget(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	name := "path"
+	target := strings.Repeat("A", common.MaxSymlinkTargetLen)
+	suite.mock.EXPECT().
+		GetAttr(internal.GetAttrOptions{Name: name}).
+		Return(&internal.ObjAttr{Size: int64(len(target))}, nil)
+	suite.mock.EXPECT().
+		ReadLink(internal.ReadLinkOptions{Name: name, Size: int64(len(target))}).
+		Return(target, nil)
+
+	err, got := cfuseFS.Readlink("/" + name)
+	suite.assert.Equal(0, err)
+	suite.assert.Equal(target, got)
+}
+
+func testReadLinkGetAttrNotExists(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	name := "path"
+	suite.mock.EXPECT().GetAttr(internal.GetAttrOptions{Name: name}).Return(nil, syscall.ENOENT)
+
+	err, target := cfuseFS.Readlink("/" + name)
+	suite.assert.Equal(-fuse.ENOENT, err)
+	suite.assert.Empty(target)
+}
+
+func testReadLinkGetAttrError(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	name := "path"
+	suite.mock.EXPECT().
+		GetAttr(internal.GetAttrOptions{Name: name}).
+		Return(nil, errors.New("failed to get attr"))
+
+	err, target := cfuseFS.Readlink("/" + name)
+	suite.assert.Equal(-fuse.EIO, err)
+	suite.assert.Empty(target)
+}
+
+func testReadLinkNilAttr(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	name := "path"
+	suite.mock.EXPECT().GetAttr(internal.GetAttrOptions{Name: name}).Return(nil, nil)
+
+	err, target := cfuseFS.Readlink("/" + name)
+	suite.assert.Equal(-fuse.EIO, err)
+	suite.assert.Empty(target)
+}
+
+// A target longer than PATH_MAX - 1 is rejected before anything is downloaded.
+func testReadLinkTargetTooLong(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	name := "path"
+	suite.mock.EXPECT().
+		GetAttr(internal.GetAttrOptions{Name: name}).
+		Return(&internal.ObjAttr{Size: 16 << 20}, nil)
+
+	err, target := cfuseFS.Readlink("/" + name)
+	suite.assert.Equal(-fuse.ENAMETOOLONG, err)
+	suite.assert.Empty(target)
+}
+
+// If the next component returns more than the kernel accepts, the target is rejected.
+func testReadLinkTargetLongerThanAttr(suite *libfuseTestSuite) {
+	defer suite.cleanupTest()
+	name := "path"
+	suite.mock.EXPECT().
+		GetAttr(internal.GetAttrOptions{Name: name}).
+		Return(&internal.ObjAttr{Size: 6}, nil)
+	suite.mock.EXPECT().
+		ReadLink(internal.ReadLinkOptions{Name: name, Size: 6}).
+		Return(strings.Repeat("A", common.MaxSymlinkTargetLen+1), nil)
+
+	err, target := cfuseFS.Readlink("/" + name)
+	suite.assert.Equal(-fuse.ENAMETOOLONG, err)
 	suite.assert.Empty(target)
 }
 

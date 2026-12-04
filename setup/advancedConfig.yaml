@@ -104,7 +104,7 @@ xload:
 # Block cache related configuration
 block_cache:
   block-size-mb: <size of each block to be cached in memory (in MB). Default - 16 MB>
-  mem-size-mb: <total amount of memory to be preallocated for block cache (in MB). Default - 80% of free memory>
+  mem-size-mb: <total amount of memory to be preallocated for block cache (in MB). Default - 60% of available memory>
   path: <path to local disk cache where downloaded blocks will be stored>
   disk-size-mb: <maximum disk cache size allowed. Default - 80% of free disk space>
   disk-timeout-sec: <default disk cache eviction timeout (in sec). Default - 120 sec>
@@ -142,6 +142,19 @@ size_tracker:
   journal-name: <custom name for the size journal file. Default - generated from container/bucket name>
   bucket-capacity-fallback: <total bucket capacity in MB. Used by hard-limit. Must be at least libfuse.display-capacity-mb. Default - not set>
   hard-limit: true|false <enforce bucket capacity; writes beyond capacity return ENOSPC. Default - false>
+
+# Distributed cache advanced configuration
+# See setup/baseConfig.yaml for the base distributed_cache options (e.g. discovery-endpoint).
+distributed_cache:
+  dns-server: <DNS server for resolving distributed-cache endpoints. Set this to the Kubernetes cluster DNS service IP, typically the kube-dns/CoreDNS ClusterIP. Accepts an IP or host:port. Default - system resolver>
+  port: <cache server port used for discovery responses that omit a port. Default - 9065. The discovery-endpoint and each server-list entry must include their own port>
+  server-list: <comma-separated list of cache server addresses, e.g., "host1:9065,host2:9065,host3:9065">
+  ttl-seconds: <TTL for cached data in seconds. Default - 0 (no expiry)>
+  verify-checksum: <true|false, per-chunk CRC32 verification on the L2 client. On mismatch, the read falls back to azstorage. Default - true>
+  block-size-mb: <size of each chunk to be read from cache). Default - 16 MB>
+  mem-size-mb: <total amount of memory to be preallocated for distributed cache (in MB). Default - 60% of free memory>
+  prefetch: <number of blocks to be prefetched in serial read case. Min - 11, Default - 2 times number of CPU cores>
+  parallelism: <number of parallel threads downloading the data and writing to cache. Default - 3 times number of CPU cores>
 
 # Loopback configuration
 loopbackfs:

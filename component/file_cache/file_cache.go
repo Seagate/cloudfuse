@@ -543,8 +543,22 @@ func isLocalDirEmpty(path string) bool {
 	return err == io.EOF
 }
 
+// validateObjectName rejects names that would resolve outside the cache directory.
+// Only use this on object names (always '/'-separated), never on local OS paths.
+func (fc *FileCache) validateObjectName(name string) error {
+	if !common.IsValidObjectName(name) {
+		return syscall.EINVAL
+	}
+	return nil
+}
+
 func (fc *FileCache) CreateDir(options internal.CreateDirOptions) error {
 	log.Trace("FileCache::CreateDir : %s", options.Name)
+
+	if err := fc.validateObjectName(options.Name); err != nil {
+		log.Err("FileCache::CreateDir : invalid path %s", options.Name)
+		return err
+	}
 
 	// if offline access is disabled, just pass this call on to the attribute cache
 	if !fc.offlineAccess {
@@ -631,6 +645,11 @@ func (fc *FileCache) CreateDir(options internal.CreateDirOptions) error {
 func (fc *FileCache) DeleteDir(options internal.DeleteDirOptions) error {
 	log.Trace("FileCache::DeleteDir : %s", options.Name)
 
+	if err := fc.validateObjectName(options.Name); err != nil {
+		log.Err("FileCache::DeleteDir : invalid path %s", options.Name)
+		return err
+	}
+
 	lockName := internal.ExtendDirName(options.Name)
 	offlineOkay := false
 	flock := fc.fileLocks.Get(lockName)
@@ -668,6 +687,11 @@ func (fc *FileCache) DeleteDir(options internal.DeleteDirOptions) error {
 func (fc *FileCache) StreamDir(
 	options internal.StreamDirOptions,
 ) ([]*internal.ObjAttr, string, error) {
+	if err := fc.validateObjectName(options.Name); err != nil {
+		log.Err("FileCache::StreamDir : invalid path %s", options.Name)
+		return nil, "", err
+	}
+
 	// For stream directory, there are three different child path situations we have to potentially handle.
 	// 1. Path in storage but not in local cache
 	// 2. Path not in storage but in local cache (this could happen if we recently created the file [and are currently writing to it]) (also supports immutable containers)
@@ -810,6 +834,12 @@ func (fc *FileCache) StreamDir(
 func (fc *FileCache) IsDirEmpty(options internal.IsDirEmptyOptions) bool {
 	log.Trace("FileCache::IsDirEmpty : %s", options.Name)
 
+	if err := fc.validateObjectName(options.Name); err != nil {
+		// Fail safe: "not empty" stops callers from deleting. libfuse rejects such names first.
+		log.Err("FileCache::IsDirEmpty : invalid path %s", options.Name)
+		return false
+	}
+
 	// Check if directory is empty at remote
 	emptyAtRemote := fc.NextComponent().IsDirEmpty(options)
 	connected := fc.NextComponent().CloudConnected()
@@ -868,10 +898,7 @@ func (fc *FileCache) IsDirEmpty(options internal.IsDirEmptyOptions) bool {
 
 // DeleteEmptyDirs: delete empty directories in local cache, return error if directory is not empty
 func (fc *FileCache) deleteEmptyDirs(options internal.DeleteDirOptions) (bool, error) {
-	localPath := options.Name
-	if !strings.Contains(options.Name, fc.tmpPath) {
-		localPath = filepath.Join(fc.tmpPath, options.Name)
-	}
+	localPath := filepath.Join(fc.tmpPath, options.Name)
 
 	log.Trace("FileCache::DeleteEmptyDirs : %s", localPath)
 
@@ -892,7 +919,7 @@ func (fc *FileCache) deleteEmptyDirs(options internal.DeleteDirOptions) (bool, e
 	for _, entry := range entries {
 		if entry.IsDir() {
 			val, err := fc.deleteEmptyDirs(internal.DeleteDirOptions{
-				Name: filepath.Join(localPath, entry.Name()),
+				Name: filepath.Join(options.Name, entry.Name()),
 			})
 			if err != nil {
 				log.Err(
@@ -929,6 +956,15 @@ func (fc *FileCache) deleteEmptyDirs(options internal.DeleteDirOptions) (bool, e
 // RenameDir: Recursively move the source directory
 func (fc *FileCache) RenameDir(options internal.RenameDirOptions) error {
 	log.Trace("FileCache::RenameDir : src=%s, dst=%s", options.Src, options.Dst)
+
+	if err := fc.validateObjectName(options.Src); err != nil {
+		log.Err("FileCache::RenameDir : invalid src path %s", options.Src)
+		return err
+	}
+	if err := fc.validateObjectName(options.Dst); err != nil {
+		log.Err("FileCache::RenameDir : invalid dst path %s", options.Dst)
+		return err
+	}
 
 	// first we need to lock all the files involved
 	// get a list of source objects form both cloud and cache
@@ -1241,6 +1277,11 @@ func (fc *FileCache) CreateFile(options internal.CreateFileOptions) (*handlemap.
 	log.Trace("FileCache::CreateFile : name=%s, mode=%d", options.Name, options.Mode)
 	var offline bool
 
+	if err := fc.validateObjectName(options.Name); err != nil {
+		log.Err("FileCache::CreateFile : invalid path %s", options.Name)
+		return nil, err
+	}
+
 	flock := fc.fileLocks.Get(options.Name)
 	flock.Lock()
 	defer flock.Unlock()
@@ -1392,6 +1433,12 @@ func (fc *FileCache) resolveCloudNotFoundError(
 
 func (fc *FileCache) DeleteFile(options internal.DeleteFileOptions) error {
 	log.Trace("FileCache::DeleteFile : name=%s", options.Name)
+
+	if err := fc.validateObjectName(options.Name); err != nil {
+		log.Err("FileCache::DeleteFile : invalid path %s", options.Name)
+		return err
+	}
+
 	localPath := filepath.Join(fc.tmpPath, options.Name)
 	offlineOkay := false
 	_, hadPendingOp := fc.pendingOps.Load(options.Name)
@@ -1617,6 +1664,11 @@ func (fc *FileCache) OpenFile(options internal.OpenFileOptions) (*handlemap.Hand
 		options.Flags,
 		options.Mode,
 	)
+
+	if err := fc.validateObjectName(options.Name); err != nil {
+		log.Err("FileCache::OpenFile : invalid path %s", options.Name)
+		return nil, err
+	}
 
 	// get the file lock
 	flock := fc.fileLocks.Get(options.Name)
@@ -1894,7 +1946,7 @@ func (fc *FileCache) ReadInBuffer(options *internal.ReadInBufferOptions) (int, e
 	}
 
 	// Read and write operations are very frequent so updating cache policy for every read is a costly operation
-	// Update cache policy every 1K operations (includes both read and write) instead
+	// Update cache policy every 100 operations (includes both read and write) instead
 	optCnt := options.Handle.OptCnt.Add(1)
 	if (optCnt % defaultCacheUpdateCount) == 0 {
 		_ = fc.FileUsed(options.Handle.Path)
@@ -1951,7 +2003,7 @@ func (fc *FileCache) WriteFile(options *internal.WriteFileOptions) (int, error) 
 	}
 
 	// Read and write operations are very frequent so updating cache policy for every read is a costly operation
-	// Update cache policy every 1K operations (includes both read and write) instead
+	// Update cache policy every 100 operations (includes both read and write) instead
 	optCnt := options.Handle.OptCnt.Add(1)
 	if (optCnt % defaultCacheUpdateCount) == 0 {
 		_ = fc.FileUsed(options.Handle.Path)
@@ -2076,12 +2128,23 @@ func (fc *FileCache) flushFileCloud(options internal.FlushFileOptions) error {
 		return nil
 	}
 
+	// The application can keep changing the file through this handle while it is uploaded, e.g. when this flush comes
+	// from closing a dup'ed or inherited (fork) fd. Hand the dirty state over to Flushing before the snapshot is read,
+	// instead of clearing the dirty flag once the upload completes. Writers change the file before they mark the
+	// handle dirty, so a change marked before the hand-over is in the snapshot, and a change marked after it keeps the
+	// handle dirty for the next flush or close. Dirty() reports Flushing too, so a concurrent flush waits for this
+	// upload rather than returning before the data is in storage.
+	options.Handle.StartFlush()
+	uploaded := false
+	// if the upload did not succeed, the handle stays dirty so the next flush or close retries it
+	defer func() { options.Handle.EndFlush(fc.fileLocks, uploaded) }()
+
 	// Write to storage
 	err := fc.uploadFile(options.Handle.Path)
 	// handle errors and update flags
 	switch {
 	case err == nil:
-		options.Handle.ClearDirty(fc.fileLocks)
+		uploaded = true
 		fc.pendingOps.Delete(options.Handle.Path)
 	case isOffline(err) && fc.offlineAccess:
 		log.Warn("FileCache::flushFileCloud : %s upload delayed (offline)", options.Handle.Path)
@@ -2163,6 +2226,11 @@ func (fc *FileCache) uploadFile(name string) error {
 func (fc *FileCache) GetAttr(options internal.GetAttrOptions) (*internal.ObjAttr, error) {
 	// Don't log these by default, as it noticeably affects performance
 	// log.Trace("FileCache::GetAttr : %s", options.Name)
+
+	if err := fc.validateObjectName(options.Name); err != nil {
+		log.Err("FileCache::GetAttr : invalid path %s", options.Name)
+		return &internal.ObjAttr{}, err
+	}
 
 	// For get attr, there are three different path situations we have to potentially handle.
 	// 1. Path in cloud storage but not in local cache
@@ -2249,6 +2317,15 @@ func (fc *FileCache) GetAttr(options internal.GetAttrOptions) (*internal.ObjAttr
 // RenameFile: Invalidate the file in local cache.
 func (fc *FileCache) RenameFile(options internal.RenameFileOptions) error {
 	log.Trace("FileCache::RenameFile : src=%s, dst=%s", options.Src, options.Dst)
+
+	if err := fc.validateObjectName(options.Src); err != nil {
+		log.Err("FileCache::RenameFile : invalid src path %s", options.Src)
+		return err
+	}
+	if err := fc.validateObjectName(options.Dst); err != nil {
+		log.Err("FileCache::RenameFile : invalid dst path %s", options.Dst)
+		return err
+	}
 
 	// acquire file locks
 	sflock := fc.fileLocks.Get(options.Src)
@@ -2400,6 +2477,11 @@ func (fc *FileCache) renameOpenHandles(
 func (fc *FileCache) TruncateFile(options internal.TruncateFileOptions) error {
 	log.Trace("FileCache::TruncateFile : name=%s, size=%d", options.Name, options.NewSize)
 
+	if err := fc.validateObjectName(options.Name); err != nil {
+		log.Err("FileCache::TruncateFile : invalid path %s", options.Name)
+		return err
+	}
+
 	localGrowth := options.NewSize - cachedSize(filepath.Join(fc.tmpPath, options.Name))
 	if fc.exceedsHardLimit(localGrowth, options.Name, "TruncateFile") {
 		return syscall.ENOSPC
@@ -2523,6 +2605,11 @@ func (fc *FileCache) TruncateFile(options internal.TruncateFileOptions) error {
 func (fc *FileCache) Chmod(options internal.ChmodOptions) error {
 	log.Trace("FileCache::Chmod : Change mode of path %s", options.Name)
 
+	if err := fc.validateObjectName(options.Name); err != nil {
+		log.Err("FileCache::Chmod : invalid path %s", options.Name)
+		return err
+	}
+
 	flock := fc.fileLocks.Get(options.Name)
 	flock.Lock()
 	defer flock.Unlock()
@@ -2592,6 +2679,11 @@ func (fc *FileCache) chmodInternal(options internal.ChmodOptions) error {
 func (fc *FileCache) Chown(options internal.ChownOptions) error {
 	log.Trace("FileCache::Chown : Change owner of path %s", options.Name)
 
+	if err := fc.validateObjectName(options.Name); err != nil {
+		log.Err("FileCache::Chown : invalid path %s", options.Name)
+		return err
+	}
+
 	flock := fc.fileLocks.Get(options.Name)
 	flock.Lock()
 	defer flock.Unlock()
@@ -2654,7 +2746,10 @@ func (fc *FileCache) Chown(options internal.ChownOptions) error {
 
 // wrapper for CacheValid which takes (object) name
 func (fc *FileCache) FileUsed(name string) error {
-	// Update the owner and group of the file in the local cache
+	if err := fc.validateObjectName(name); err != nil {
+		return err
+	}
+	// Mark the file as recently used in the cache policy
 	fc.policy.CacheValid(filepath.Join(fc.tmpPath, name))
 	return nil
 }
