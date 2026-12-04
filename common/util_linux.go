@@ -130,13 +130,13 @@ func GetDiskUsageFromStatfs(path string) (float64, float64, error) {
 	var availableSpace uint64
 	if currentUID == 0 {
 		// Sudo  has mounted
-		availableSpace = stat.Bfree * uint64(stat.Frsize)
+		availableSpace = stat.Bfree * uint64(stat.Bsize)
 	} else {
 		// non Sudo has mounted
-		availableSpace = stat.Bavail * uint64(stat.Frsize)
+		availableSpace = stat.Bavail * uint64(stat.Bsize)
 	}
 
-	totalSpace := stat.Blocks * uint64(stat.Frsize)
+	totalSpace := stat.Blocks * uint64(stat.Bsize)
 	usedSpace := float64(totalSpace - availableSpace)
 	return usedSpace, float64(usedSpace) / float64(totalSpace) * 100, nil
 }
@@ -145,11 +145,19 @@ func GetDiskUsageFromStatfs(path string) (float64, float64, error) {
 // total free bytes, including those reserved for root, on the filesystem
 // containing path.
 func GetAvailFree(path string) (avail, free uint64, err error) {
-	var stat unix.Statfs_t
-	if err := unix.Statfs(path, &stat); err != nil {
+	avail, free, _, err = GetAvailFreeTotal(path)
+	if err != nil {
 		return 0, 0, err
 	}
-	return stat.Bavail * uint64(stat.Frsize), stat.Bfree * uint64(stat.Frsize), nil
+	return avail, free, nil
+}
+
+func GetAvailFreeTotal(path string) (avail, free, total uint64, err error) {
+	var stat unix.Statfs_t
+	err = unix.Statfs(path, &stat)
+	// unix.Statfs calls statfs, which states "unit is bsize" (not iosize/frsize)
+	blocksToBytes := uint64(stat.Bsize)
+	return stat.Bavail * blocksToBytes, stat.Bfree * blocksToBytes, stat.Blocks * blocksToBytes, err
 }
 
 // GetFileTimes returns the access and change times of a local file. The
@@ -160,6 +168,11 @@ func GetFileTimes(info fs.FileInfo) (atime, ctime time.Time) {
 		return info.ModTime(), info.ModTime()
 	}
 	return time.Unix(stat.Atim.Sec, stat.Atim.Nsec), time.Unix(stat.Ctim.Sec, stat.Ctim.Nsec)
+}
+
+// IsProtectedSystemFile reports false: Linux has no system file attribute.
+func IsProtectedSystemFile(info fs.FileInfo) bool {
+	return false
 }
 
 // GetFreeRam: Available ram
