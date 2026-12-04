@@ -495,7 +495,7 @@ func (c *TieredStorage) RenameDir(options internal.RenameDirOptions) error {
 		log.Err("TieredStorage::RenameDir : %s failed to list local files [%v]", options.Src, err)
 		return err
 	}
-	openHandles := openDirHandles(options.Src)
+	openHandles := openHandles(options.Src)
 	for _, handle := range openHandles {
 		names = append(names, handle.Path)
 	}
@@ -605,25 +605,45 @@ func (c *TieredStorage) RenameDir(options internal.RenameDirOptions) error {
 
 	// update bookkeeping
 	for _, src := range names {
-		// LRU
+		// update LRU
 		c.policy.Rename(src, dstName(src))
 	}
+	// rename open handles and their flocks
 	for _, handle := range openHandles {
 		handle.Lock()
+		sflock := c.fileLocks.Get(handle.Path)
+		dflock := c.fileLocks.Get(dstName(handle.Path))
+		renameFlock(sflock, dflock)
 		handle.Path = dstName(handle.Path)
 		handle.Unlock()
 	}
 	return nil
 }
 
-// openDirHandles returns a list of open handles at or beneath a directory
-func openDirHandles(dir string) []*handlemap.Handle {
+func renameFlock(sflock, dflock *common.LockMapItem) {
+	if sflock.Count() > 0 {
+		// dst is in the lazy open state only if all its handles (old and new) are
+		dflock.LazyOpen = sflock.LazyOpen && (dflock.Count() == 0 || dflock.LazyOpen)
+		sflock.LazyOpen = false
+		for sflock.Count() > 0 {
+			sflock.Dec()
+			dflock.Inc()
+		}
+		for sflock.DirtyCount() > 0 {
+			sflock.DecDirty()
+			dflock.IncDirty()
+		}
+	}
+}
+
+// return any open handles to a path and its descendants, if it's a directory
+func openHandles(name string) []*handlemap.Handle {
 	var handles []*handlemap.Handle
-	prefix := dir + "/"
+	prefix := name + "/"
 	handlemap.GetHandles().Range(func(key, value any) bool {
 		handle := value.(*handlemap.Handle)
 		handle.Lock()
-		if strings.HasPrefix(handle.Path, prefix) || handle.Path == dir {
+		if strings.HasPrefix(handle.Path, prefix) || handle.Path == name {
 			handles = append(handles, handle)
 		}
 		handle.Unlock()
@@ -1456,42 +1476,22 @@ func (c *TieredStorage) RenameFile(options internal.RenameFileOptions) error {
 		}
 	}
 
+	// update bookkeeping
+	// LRU
 	c.policy.Rename(options.Src, options.Dst)
 	if promotion {
 		c.policy.Enqueue(options.Dst)
 	}
-	c.renameOpenHandles(options.Src, options.Dst, sflock, dflock)
-	return nil
-}
-
-// Both file locks must be held.
-func (c *TieredStorage) renameOpenHandles(
-	srcName, dstName string,
-	sflock, dflock *common.LockMapItem,
-) {
-	if sflock.Count() > 0 {
-		// dst is in the lazy open state only if all its handles (old and new) are
-		dflock.LazyOpen = sflock.LazyOpen && (dflock.Count() == 0 || dflock.LazyOpen)
-		sflock.LazyOpen = false
-		handlemap.GetHandles().Range(func(key, value any) bool {
-			handle := value.(*handlemap.Handle)
-			// TODO: do we have to lock before checking the name?
-			handle.Lock()
-			if handle.Path == srcName {
-				handle.Path = dstName
-			}
-			handle.Unlock()
-			return true
-		})
-		for sflock.Count() > 0 {
-			sflock.Dec()
-			dflock.Inc()
-		}
-		for sflock.DirtyCount() > 0 {
-			sflock.DecDirty()
-			dflock.IncDirty()
-		}
+	// open handles
+	for _, handle := range openHandles(options.Src) {
+		handle.Lock()
+		handle.Path = options.Dst
+		handle.Unlock()
 	}
+	// flocks
+	renameFlock(sflock, dflock)
+
+	return nil
 }
 
 func (c *TieredStorage) SyncDir(options internal.SyncDirOptions) error {
