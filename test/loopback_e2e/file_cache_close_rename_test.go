@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,6 +64,13 @@ const (
 	openWorkers   = 32
 	renameWorkers = 16
 	stableData    = "stable"
+	// FUSE delivers RELEASE asynchronously after close(2) returns on FLUSH, and cgofuse
+	// with fuse3 runs with the kernel's default max_background (12). Reserve headroom below
+	// the daemon's soft RLIMIT_NOFILE for in-flight burst + open + rename handles so
+	// foreground OPENs cannot outpace background RELEASEs and exhaust RLIMIT_NOFILE.
+	defaultDaemonSoftFDLimit = 1024
+	daemonFDHeadroom         = burstWorkers*burstHandles + openWorkers + renameWorkers + 64
+	daemonFDPollInterval     = 5 * time.Millisecond
 )
 
 const configTemplate = `logging:
@@ -93,10 +101,18 @@ loopbackfs:
 func TestFileCacheCloseRenameDoesNotHang(t *testing.T) {
 	m := mountLoopback(t)
 
-	w := &workload{root: m.dir, stable: filepath.Join(m.dir, "stable"), stop: make(chan struct{})}
+	w := &workload{
+		root:         m.dir,
+		stable:       filepath.Join(m.dir, "stable"),
+		daemonPID:    m.cmd.Process.Pid,
+		maxDaemonFDs: maxDaemonOpenFDThreshold(m.cmd.Process.Pid),
+		stop:         make(chan struct{}),
+	}
 	if err := os.WriteFile(w.stable, []byte(stableData), 0644); err != nil {
 		t.Fatalf("failed to create %s: %v", w.stable, err)
 	}
+	defer w.halt()
+	go w.sampleDaemonFDs()
 
 	var wg sync.WaitGroup
 	start := func(count int, run func(id int)) {
@@ -140,12 +156,15 @@ func TestFileCacheCloseRenameDoesNotHang(t *testing.T) {
 }
 
 type workload struct {
-	root     string
-	stable   string
-	stop     chan struct{}
-	stopOnce sync.Once
-	aborted  atomic.Bool
-	progress atomic.Int64
+	root          string
+	stable        string
+	daemonPID     int
+	maxDaemonFDs  int64
+	daemonOpenFDs atomic.Int64
+	stop          chan struct{}
+	stopOnce      sync.Once
+	aborted       atomic.Bool
+	progress      atomic.Int64
 
 	mu   sync.Mutex
 	errs []error
@@ -213,6 +232,10 @@ func (w *workload) monitor(done <-chan struct{}) bool {
 // for the same file lock while queuing cache cleanup.
 func (w *workload) releaseBursts() {
 	for !w.stopped() {
+		w.waitForDaemonReleases()
+		if w.stopped() {
+			return
+		}
 		files := make([]*os.File, 0, burstHandles)
 		var openErr error
 		for len(files) < burstHandles && !w.stopped() {
@@ -250,10 +273,87 @@ func (w *workload) releaseBursts() {
 	}
 }
 
+// maxDaemonOpenFDThreshold computes the FD count at which foreground opens should pause
+// so asynchronous FUSE RELEASE requests can drain before hitting the daemon's RLIMIT_NOFILE.
+func maxDaemonOpenFDThreshold(pid int) int64 {
+	limit := daemonSoftFDLimit(pid)
+	threshold := max(limit-daemonFDHeadroom, 128)
+	return min(threshold, 2048)
+}
+
+func daemonSoftFDLimit(pid int) int64 {
+	if pid <= 0 {
+		return defaultDaemonSoftFDLimit
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/limits", pid))
+	if err != nil {
+		return defaultDaemonSoftFDLimit
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		rest, ok := strings.CutPrefix(line, "Max open files")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) == 0 {
+			break
+		}
+		if fields[0] == "unlimited" {
+			return 2048 + daemonFDHeadroom
+		}
+		if v, err := strconv.ParseInt(fields[0], 10, 64); err == nil && v > 0 {
+			return v
+		}
+		break
+	}
+	return defaultDaemonSoftFDLimit
+}
+
+func (w *workload) sampleDaemonFDs() {
+	if w.daemonPID <= 0 {
+		return
+	}
+	fdDir := fmt.Sprintf("/proc/%d/fd", w.daemonPID)
+	ticker := time.NewTicker(daemonFDPollInterval)
+	defer ticker.Stop()
+	for {
+		entries, err := os.ReadDir(fdDir)
+		if err != nil {
+			w.daemonOpenFDs.Store(0)
+			return
+		}
+		w.daemonOpenFDs.Store(int64(len(entries)))
+		select {
+		case <-w.stop:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// waitForDaemonReleases paces foreground opens when asynchronous FUSE RELEASE requests lag behind,
+// preventing the daemon from exhausting its file descriptor limit.
+func (w *workload) waitForDaemonReleases() {
+	if w.maxDaemonFDs <= 0 {
+		return
+	}
+	for !w.stopped() && w.daemonOpenFDs.Load() > w.maxDaemonFDs {
+		select {
+		case <-w.stop:
+			return
+		case <-time.After(daemonFDPollInterval):
+		}
+	}
+}
+
 // openAndRead repeatedly opens and reads the shared file.
 func (w *workload) openAndRead() {
 	buf := make([]byte, len(stableData))
 	for !w.stopped() {
+		w.waitForDaemonReleases()
+		if w.stopped() {
+			return
+		}
 		f, err := os.Open(w.stable)
 		if err != nil {
 			w.fail("open %s: %v", w.stable, err)
