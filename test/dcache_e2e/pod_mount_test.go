@@ -30,7 +30,9 @@ package dcache_e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -465,7 +467,10 @@ func (m *podMounter) ConcurrentReadFile(
 func (m *podMounter) readFileFromPodE(pod, blobPath string) ([]byte, error) {
 	full := path.Join(m.mountPath, blobPath)
 
-	cmd := exec.Command(testCfg.kubectlBin,
+	ctx, cancel := context.WithTimeout(context.Background(), podReadTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, testCfg.kubectlBin,
 		"-n", m.namespace,
 		"exec", pod,
 		"--", "cat", full,
@@ -475,23 +480,18 @@ func (m *podMounter) readFileFromPodE(pod, blobPath string) ([]byte, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	done := make(chan error, 1)
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("kubectl exec start on %s: %w", pod, err)
-	}
-	go func() { done <- cmd.Wait() }()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			return nil, fmt.Errorf("kubectl exec cat %s on %s: %w (stderr: %s)",
-				full, pod, err, strings.TrimSpace(stderr.String()))
+	if err := cmd.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf(
+				"kubectl exec cat %s on %s: timed out after %s (stderr so far: %s)",
+				full,
+				pod,
+				podReadTimeout,
+				strings.TrimSpace(stderr.String()),
+			)
 		}
-	case <-time.After(podReadTimeout):
-		_ = cmd.Process.Kill()
-		<-done
-		return nil, fmt.Errorf("kubectl exec cat %s on %s: timed out after %s (stderr so far: %s)",
-			full, pod, podReadTimeout, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("kubectl exec cat %s on %s: %w (stderr: %s)",
+			full, pod, err, strings.TrimSpace(stderr.String()))
 	}
 
 	return stdout.Bytes(), nil
