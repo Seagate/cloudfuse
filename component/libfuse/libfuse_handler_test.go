@@ -408,6 +408,10 @@ func (suite *libfuseTestSuite) TestRmDirError() {
 	testRmDirError(suite)
 }
 
+func (suite *libfuseTestSuite) TestRmDirInvalidPath() {
+	testRmDirInvalidPath(suite)
+}
+
 func (suite *libfuseTestSuite) TestRmDirNotExists() {
 	testRmDirNotExists(suite)
 }
@@ -426,6 +430,18 @@ func (suite *libfuseTestSuite) TestCreate() {
 
 func (suite *libfuseTestSuite) TestCreateError() {
 	testCreateError(suite)
+}
+
+func (suite *libfuseTestSuite) TestCreateUpdatesStats() {
+	testCreateUpdatesStats(suite)
+}
+
+func (suite *libfuseTestSuite) TestCreateErrorDoesNotUpdateStats() {
+	testCreateErrorDoesNotUpdateStats(suite)
+}
+
+func (suite *libfuseTestSuite) TestCreateInvalidArgument() {
+	testCreateInvalidArgument(suite)
 }
 
 func (suite *libfuseTestSuite) TestCreateErrorExists() {
@@ -612,6 +628,26 @@ func (suite *libfuseTestSuite) TestRenameDirEnametoolong() {
 	testRenameDirEnametoolong(suite)
 }
 
+func (suite *libfuseTestSuite) TestRenameInvalidPath() {
+	testRenameInvalidPath(suite)
+}
+
+func (suite *libfuseTestSuite) TestRenameBackslashName() {
+	testRenameBackslashName(suite)
+}
+
+func (suite *libfuseTestSuite) TestBackslashNameRejected() {
+	testBackslashNameRejected(suite)
+}
+
+func (suite *libfuseTestSuite) TestParseFusePathBackslash() {
+	testParseFusePathBackslash(suite)
+}
+
+func (suite *libfuseTestSuite) TestSymlinkBackslashTarget() {
+	testSymlinkBackslashTarget(suite)
+}
+
 func (suite *libfuseTestSuite) TestSymlink() {
 	testSymlink(suite)
 }
@@ -630,6 +666,34 @@ func (suite *libfuseTestSuite) TestReadLink() {
 
 func (suite *libfuseTestSuite) TestReadLinkNotExists() {
 	testReadLinkNotExists(suite)
+}
+
+func (suite *libfuseTestSuite) TestReadLinkEmpty() {
+	testReadLinkEmpty(suite)
+}
+
+func (suite *libfuseTestSuite) TestReadLinkMaxTarget() {
+	testReadLinkMaxTarget(suite)
+}
+
+func (suite *libfuseTestSuite) TestReadLinkGetAttrNotExists() {
+	testReadLinkGetAttrNotExists(suite)
+}
+
+func (suite *libfuseTestSuite) TestReadLinkGetAttrError() {
+	testReadLinkGetAttrError(suite)
+}
+
+func (suite *libfuseTestSuite) TestReadLinkNilAttr() {
+	testReadLinkNilAttr(suite)
+}
+
+func (suite *libfuseTestSuite) TestReadLinkTargetTooLong() {
+	testReadLinkTargetTooLong(suite)
+}
+
+func (suite *libfuseTestSuite) TestReadLinkTargetLongerThanAttr() {
+	testReadLinkTargetLongerThanAttr(suite)
 }
 
 func (suite *libfuseTestSuite) TestReadLinkError() {

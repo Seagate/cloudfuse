@@ -33,6 +33,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/Seagate/cloudfuse/common"
@@ -42,6 +43,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azdatalake/datalakeerror"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azdatalake/directory"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azdatalake/file"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azdatalake/filesystem"
@@ -190,6 +192,31 @@ func (dl *Datalake) TestPipeline() error {
 		return nil
 	}
 
+	// The DFS and Blob validation probes use separate clients and have no result
+	// dependency, so run them concurrently to reduce mount latency. The DFS-first
+	// error precedence is preserved when evaluating the results below.
+	var wg sync.WaitGroup
+	var dfsErr, blobErr error
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		dfsErr = dl.testDFSPipeline()
+	}()
+	go func() {
+		defer wg.Done()
+		blobErr = dl.BlockBlob.TestPipeline()
+	}()
+	wg.Wait()
+
+	if dfsErr != nil {
+		return dfsErr
+	}
+	return blobErr
+}
+
+// testDFSPipeline : Validate the credentials using the DFS endpoint
+func (dl *Datalake) testDFSPipeline() error {
 	maxResults := int32(2)
 	listPathPager := dl.Filesystem.NewListPathsPager(false, &filesystem.ListPathsOptions{
 		MaxResults: &maxResults,
@@ -222,7 +249,7 @@ func (dl *Datalake) TestPipeline() error {
 		}
 	}
 
-	return dl.BlockBlob.TestPipeline()
+	return nil
 }
 
 // IsAccountADLS : Check account is ADLS or not
@@ -250,18 +277,30 @@ func (dl *Datalake) SetPrefixPath(path string) error {
 // CreateFile : Create a new file in the filesystem/directory
 func (dl *Datalake) CreateFile(ctx context.Context, name string, mode os.FileMode) error {
 	log.Trace("Datalake::CreateFile : name %s", name)
-	err := dl.BlockBlob.CreateFile(ctx, name, mode)
+	etag, err := dl.BlockBlob.createFileIfAbsent(ctx, name)
 	if err != nil {
 		log.Err("Datalake::CreateFile : Failed to create file %s [%s]", name, err.Error())
 		return err
 	}
-	err = dl.ChangeMod(ctx, name, mode)
+
+	err = dl.changeMod(ctx, name, mode, etag)
 	if err != nil {
 		log.Err(
 			"Datalake::CreateFile : Failed to set permissions on file %s [%s]",
 			name,
 			err.Error(),
 		)
+		if cleanupErr := dl.BlockBlob.deleteFileIfMatch(ctx, name, etag); cleanupErr != nil {
+			log.Err(
+				"Datalake::CreateFile : Failed to remove partially created file %s [%s]",
+				name,
+				cleanupErr.Error(),
+			)
+			return errors.Join(
+				err,
+				fmt.Errorf("failed to remove partially created file %s: %w", name, cleanupErr),
+			)
+		}
 		return err
 	}
 
@@ -469,6 +508,9 @@ func (dl *Datalake) GetAttr(
 	if err != nil {
 		e := storeDatalakeErrToErr(err)
 		switch e {
+		case ErrInvalidArgument:
+			log.Err("Datalake::GetAttr : Storage rejected path name %s [%s]", name, err.Error())
+			return blobAttr, syscall.EINVAL
 		case ErrFileNotFound:
 			return blobAttr, syscall.ENOENT
 		case InvalidPermission:
@@ -592,7 +634,7 @@ func (dl *Datalake) ReadInBuffer(
 	length int64,
 	data []byte,
 	etag *string,
-) error {
+) (int, error) {
 	return dl.BlockBlob.ReadInBuffer(ctx, name, offset, length, data, etag)
 }
 
@@ -675,6 +717,15 @@ func (dl *Datalake) TruncateFile(ctx context.Context, options internal.TruncateF
 
 // ChangeMod : Change mode of a path
 func (dl *Datalake) ChangeMod(ctx context.Context, name string, mode os.FileMode) error {
+	return dl.changeMod(ctx, name, mode, nil)
+}
+
+func (dl *Datalake) changeMod(
+	ctx context.Context,
+	name string,
+	mode os.FileMode,
+	etag *azcore.ETag,
+) error {
 	log.Trace("Datalake::ChangeMod : Change mode of file %s to %s", name, mode)
 	fileClient := dl.getFileClient(name)
 
@@ -694,9 +745,15 @@ func (dl *Datalake) ChangeMod(ctx context.Context, name string, mode os.FileMode
 	*/
 
 	newPerm := getACLPermissions(mode)
-	_, err := fileClient.SetAccessControl(ctx, &file.SetAccessControlOptions{
+	options := &file.SetAccessControlOptions{
 		Permissions: &newPerm,
-	})
+	}
+	if etag != nil {
+		options.AccessConditions = &file.AccessConditions{
+			ModifiedAccessConditions: &file.ModifiedAccessConditions{IfMatch: etag},
+		}
+	}
+	_, err := fileClient.SetAccessControl(ctx, options)
 	if err != nil {
 		log.Err(
 			"Datalake::ChangeMod : Failed to change mode of file %s to %s [%s]",
@@ -704,6 +761,11 @@ func (dl *Datalake) ChangeMod(ctx context.Context, name string, mode os.FileMode
 			mode,
 			err.Error(),
 		)
+		// The DFS endpoint can reject a path that the Blob endpoint accepted. Match the SDK
+		// error code before conversion so this mapping does not depend on storeDatalakeErrToErr.
+		if datalakeerror.HasCode(err, datalakeerror.InvalidURI, datalakeerror.OutOfRangeInput) {
+			return errors.Join(syscall.EINVAL, err)
+		}
 		e := storeDatalakeErrToErr(err)
 		switch e {
 		case ErrFileNotFound:

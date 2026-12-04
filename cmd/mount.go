@@ -66,6 +66,17 @@ type LogOptions struct {
 	LogCompress    bool   `config:"compress"         yaml:"compress,omitempty"`
 }
 
+// distributedCacheMountOptions contains only the discovery values mount needs
+// to determine whether distributed_cache should be included in the pipeline.
+type distributedCacheMountOptions struct {
+	DiscoveryEndpoint string `config:"discovery-endpoint"`
+	ServerList        string `config:"server-list"`
+}
+
+func (opt distributedCacheMountOptions) isConfigured() bool {
+	return opt.DiscoveryEndpoint != "" || opt.ServerList != ""
+}
+
 type mountOptions struct {
 	MountPath      string
 	inputMountPath string
@@ -94,6 +105,8 @@ type mountOptions struct {
 	PassphrasePipe      string
 
 	LibfuseOptions []string `config:"libfuse-options"`
+
+	DistributedCache distributedCacheMountOptions `config:"distributed_cache"`
 }
 
 var options mountOptions
@@ -354,10 +367,40 @@ var mountCmd = &cobra.Command{
 			return nil
 		}
 
-		if len(options.Components) == 0 {
-			pipeline := []string{"libfuse", "file_cache", "attr_cache"}
+		// Translate the FUSE-style `-o ro` (also `ro=true`) into the cloudfuse
+		// `read-only` config key early, so downstream checks (e.g. the
+		// distributed_cache read-only requirement) see it regardless of whether
+		// the user used --read-only or -o ro. The full libfuse-options loop
+		// below still handles the remaining options.
+		applyLibfuseReadOnlyOption(options.LibfuseOptions)
 
-			if containers, err := getBucketListS3(); len(containers) != 0 && err == nil {
+		// Reject mixed distributed_cache/L1 configs and fan out distributed_cache
+		// tuning knobs onto block_cache. Runs before synthesis so it sees the
+		// user's original components list.
+		if err = normalizeDistCacheConfig(options.Components); err != nil {
+			return err
+		}
+
+		if len(options.Components) == 0 {
+			pipeline := []string{"libfuse"}
+			if options.DistributedCache.isConfigured() {
+				pipeline = append(pipeline, "distributed_cache") // L2 cache
+			} else {
+				pipeline = append(pipeline, "file_cache")
+			}
+			pipeline = append(pipeline, "attr_cache")
+
+			if options.DistributedCache.isConfigured() {
+				// distributed_cache only works with azstorage, so don't probe S3
+				if containers, err := getContainerListAzure(); len(containers) != 0 && err == nil {
+					pipeline = append(pipeline, "azstorage")
+				} else {
+					return fmt.Errorf(
+						"failed to initialize new pipeline :: distributed_cache requires azstorage, but no Azure container was found: %v",
+						err,
+					)
+				}
+			} else if containers, err := getBucketListS3(); len(containers) != 0 && err == nil {
 				pipeline = append(pipeline, "s3storage")
 			} else if containers, err = getContainerListAzure(); len(containers) != 0 && err == nil {
 				pipeline = append(pipeline, "azstorage")
@@ -368,6 +411,10 @@ var mountCmd = &cobra.Command{
 			}
 			options.Components = pipeline
 		}
+
+		// Splice block_cache in before distributed_cache if the user listed
+		// distributed_cache in components: without block_cache. Idempotent.
+		options.Components = injectBlockCacheForDistCache(options.Components)
 
 		if config.IsSet("entry_cache.timeout-sec") || options.EntryCacheTimeout > 0 {
 			options.Components = append(
@@ -805,6 +852,111 @@ func cleanupCachePath(componentName string, globalCleanupFlag bool) error {
 	return nil
 }
 
+func isLibfuseReadOnlyOption(value string) bool {
+	value = strings.TrimSpace(value)
+	return value == "ro" || value == "ro=true"
+}
+
+// applyLibfuseReadOnlyOption processes read-only before the main libfuse-options
+// loop so early checks treat `-o ro` equivalently to `--read-only`.
+func applyLibfuseReadOnlyOption(libfuseOpts []string) {
+	for _, value := range libfuseOpts {
+		if isLibfuseReadOnlyOption(value) {
+			config.Set("read-only", "true")
+			return
+		}
+	}
+}
+
+// normalizeDistCacheConfig enforces the single-surface UX for distributed_cache:
+// it rejects sibling L1 caches (block_cache/file_cache/xload/stream) and
+// fans distributed_cache tuning knobs onto block_cache, which is auto-added as
+// the L1 for distributed_cache. userComponents is the components list as parsed
+// from the config file, before any synthesis or auto-injection.
+func normalizeDistCacheConfig(userComponents []string) error {
+	// distributed_cache is "wanted" whenever either surface signals it:
+	// either it is listed in components:, or a discovery method has been
+	// provided via CLI, environment, or YAML. Both surfaces are authoritative,
+	// so the incompatible-L1 check below runs whichever one the user chose.
+	// This prevents the case where the CLI/YAML/environment
+	// distributed_cache signal is silently ignored because a components:
+	// pipeline was also configured (e.g. with file_cache), which would
+	// otherwise run the sibling L1 with no dist-cache and no error.
+	userWantsDistCache := common.ComponentInPipeline(userComponents, "distributed_cache") ||
+		options.DistributedCache.isConfigured()
+	if !userWantsDistCache {
+		return nil
+	}
+
+	//readonly check
+	var readOnly bool
+	if err := config.UnmarshalKey("read-only", &readOnly); err != nil {
+		return fmt.Errorf("mount: failed to read read-only flag: %w", err)
+	}
+	if !readOnly {
+		return fmt.Errorf(
+			"mount: distributed cache is allowed only for read-only mounts; pass --read-only, -o ro, or set read-only: true in the config file",
+		)
+	}
+	// Reject any sibling L1 cache signal, whether in components: or as a
+	// top-level section or changed descendant CLI flag. This must run before
+	// fan-out writes legitimate internal block_cache settings below.
+	incompatible := []string{"block_cache", "file_cache", "xload", "stream"}
+	for _, name := range incompatible {
+		if common.ComponentInPipeline(userComponents, name) || config.IsSet(name) {
+			return fmt.Errorf(
+				"mount: distributed_cache is a single configuration surface, remove %s from components: and any %s: section",
+				name,
+				name,
+			)
+		}
+	}
+
+	// An explicit components: list skips pipeline synthesis, so a discovery
+	// endpoint alone would otherwise be silently ignored.
+	if len(userComponents) > 0 && !common.ComponentInPipeline(userComponents, "distributed_cache") {
+		return fmt.Errorf(
+			"mount: distributed-cache discovery is configured but distributed_cache is missing from components:; add distributed_cache or omit components: to use automatic pipeline selection",
+		)
+	}
+
+	// Copy user-set knobs onto block_cache; unset keys fall through to
+	// block_cache defaults. Round-tripping through string relies on viper's
+	// weak-typed coercion when BlockCache reads its config.
+	fanout := []struct{ src, dst string }{
+		// L1 tuning fanned out to block_cache
+		{"distributed_cache.block-size-mb", "block_cache.block-size-mb"},
+		{"distributed_cache.mem-size-mb", "block_cache.mem-size-mb"},
+		{"distributed_cache.prefetch", "block_cache.prefetch"},
+		{"distributed_cache.parallelism", "block_cache.parallelism"},
+	}
+	for _, m := range fanout {
+		if !config.IsSet(m.src) {
+			continue
+		}
+		var v string
+		if err := config.UnmarshalKey(m.src, &v); err != nil {
+			return fmt.Errorf("mount: failed to read %s: %s", m.src, err.Error())
+		}
+		config.Set(m.dst, v)
+	}
+	return nil
+}
+
+// injectBlockCacheForDistCache splices block_cache in immediately before
+// distributed_cache. No-op if distributed_cache is absent.
+func injectBlockCacheForDistCache(components []string) []string {
+	distIdx := slices.Index(components, "distributed_cache")
+	if distIdx < 0 {
+		return components
+	}
+	out := make([]string, 0, len(components)+1)
+	out = append(out, components[:distIdx]...)
+	out = append(out, "block_cache")
+	out = append(out, components[distIdx:]...)
+	return out
+}
+
 func setGOConfig() {
 	// Ensure we always have more than 1 OS thread running goroutines, since there are issues with having just 1.
 	isOnlyOne := runtime.GOMAXPROCS(0) == 1
@@ -999,7 +1151,7 @@ func init() {
 		DurationVar(&options.WaitForMount, "wait-for-mount", 5*time.Second, "Let parent process wait for given timeout before exit")
 
 	mountCmd.PersistentFlags().
-		Bool("disable-kernel-cache", false, "Disable kerneel cache, but keep blobfuse cache. Default value false.")
+		Bool("disable-kernel-cache", false, "Disable the kernel cache while retaining Cloudfuse caches. Required when objects can be modified outside Cloudfuse; use attr_cache.timeout-sec to configure attribute freshness.")
 	config.BindPFlag(
 		"disable-kernel-cache",
 		mountCmd.PersistentFlags().Lookup("disable-kernel-cache"),

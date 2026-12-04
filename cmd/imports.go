@@ -29,6 +29,7 @@ import (
 	_ "github.com/Seagate/cloudfuse/component/attr_cache"
 	_ "github.com/Seagate/cloudfuse/component/azstorage"
 	_ "github.com/Seagate/cloudfuse/component/block_cache"
+	_ "github.com/Seagate/cloudfuse/component/distributed_cache"
 	_ "github.com/Seagate/cloudfuse/component/file_cache"
 	_ "github.com/Seagate/cloudfuse/component/libfuse"
 	_ "github.com/Seagate/cloudfuse/component/loopback"

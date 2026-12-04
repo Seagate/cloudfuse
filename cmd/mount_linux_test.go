@@ -126,6 +126,63 @@ components:
   - azstorage
 `
 
+var configDistCacheCLIBase string = `
+azstorage:
+  account-name: myAccountName
+  account-key: myAccountKey
+  mode: key
+  endpoint: myEndpoint
+  container: myContainer
+  max-retries: 1
+`
+
+var configDistCacheWithBlockCache string = `
+read-only: true
+azstorage:
+  account-name: myAccountName
+  account-key: myAccountKey
+  mode: key
+  endpoint: myEndpoint
+  container: myContainer
+components:
+  - libfuse
+  - block_cache
+  - distributed_cache
+  - attr_cache
+  - azstorage
+block_cache:
+  block-size-mb: 4
+distributed_cache:
+  discovery-endpoint: "example.com:9065"
+`
+
+var configDistCacheWithFileCache string = `
+read-only: true
+azstorage:
+  account-name: myAccountName
+  account-key: myAccountKey
+  mode: key
+  endpoint: myEndpoint
+  container: myContainer
+components:
+  - libfuse
+  - file_cache
+  - distributed_cache
+  - attr_cache
+  - azstorage
+file_cache:
+  path: /tmp/fileCachePath
+distributed_cache:
+  discovery-endpoint: "example.com:9065"
+`
+
+// Environment variables bound by the distributed_cache component. Cloudfuse has no
+// component-level mount CLI flags, so the tests drive discovery through these.
+const (
+	distCacheDiscoveryEnv = "DISTRIBUTED_CACHE_DISCOVERY_ENDPOINT"
+	distCacheDNSServerEnv = "DISTRIBUTED_CACHE_DNS_SERVER"
+)
+
 var confFileMntTest, confFilePriorityTest string
 
 type mountTestSuite struct {
@@ -964,6 +1021,328 @@ components:
 	// Case: LOG_INFO -> expect false
 	gidInfo, _ := run(cfgInfo)
 	suite.False(gidInfo)
+}
+
+func (suite *mountTestSuite) TestDistributedCacheCLIRequiresReadOnly() {
+	defer suite.cleanupTest()
+
+	mntDir, err := os.MkdirTemp("", "mntdir")
+	suite.assert.NoError(err)
+	defer os.RemoveAll(mntDir)
+
+	confFile, err := os.CreateTemp("", "conf*.yaml")
+	suite.assert.NoError(err)
+	confFileName := confFile.Name()
+	defer os.Remove(confFileName)
+
+	_, err = confFile.WriteString(configDistCacheCLIBase)
+	suite.assert.NoError(err)
+	confFile.Close()
+
+	suite.T().Setenv(distCacheDiscoveryEnv, "example.com:9065")
+	op, err := executeCommandC(
+		rootCmd,
+		"mount",
+		mntDir,
+		fmt.Sprintf("--config-file=%s", confFileName),
+	)
+	suite.assert.Error(err)
+	suite.assert.Contains(op, "distributed cache is allowed only for read-only mounts")
+}
+
+func (suite *mountTestSuite) TestDistributedCacheCLIWithReadOnlyFalse() {
+	defer suite.cleanupTest()
+
+	mntDir, err := os.MkdirTemp("", "mntdir")
+	suite.assert.NoError(err)
+	defer os.RemoveAll(mntDir)
+
+	confFile, err := os.CreateTemp("", "conf*.yaml")
+	suite.assert.NoError(err)
+	confFileName := confFile.Name()
+	defer os.Remove(confFileName)
+
+	_, err = confFile.WriteString(configDistCacheCLIBase)
+	suite.assert.NoError(err)
+	confFile.Close()
+
+	suite.T().Setenv(distCacheDiscoveryEnv, "example.com:9065")
+	op, err := executeCommandC(
+		rootCmd,
+		"mount",
+		mntDir,
+		fmt.Sprintf("--config-file=%s", confFileName),
+		"--read-only=false",
+	)
+	suite.assert.Error(err)
+	suite.assert.Contains(op, "distributed cache is allowed only for read-only mounts")
+}
+
+func (suite *mountTestSuite) TestDistributedCacheCLIWithReadOnlyPasses() {
+	defer suite.cleanupTest()
+
+	mntDir, err := os.MkdirTemp("", "mntdir")
+	suite.assert.NoError(err)
+	defer os.RemoveAll(mntDir)
+
+	confFile, err := os.CreateTemp("", "conf*.yaml")
+	suite.assert.NoError(err)
+	confFileName := confFile.Name()
+	defer os.Remove(confFileName)
+
+	_, err = confFile.WriteString(configDistCacheCLIBase)
+	suite.assert.NoError(err)
+	confFile.Close()
+
+	suite.T().Setenv(distCacheDiscoveryEnv, "example.com:9065")
+	op, err := executeCommandC(
+		rootCmd,
+		"mount",
+		mntDir,
+		fmt.Sprintf("--config-file=%s", confFileName),
+		"--read-only",
+	)
+	suite.assert.Error(err)
+	suite.assert.NotContains(op, "distributed cache is allowed only for read-only mounts")
+	var endpoint string
+	suite.assert.NoError(config.UnmarshalKey("distributed_cache.discovery-endpoint", &endpoint))
+	suite.assert.Equal("example.com:9065", endpoint)
+}
+
+// If the config file already specifies a non-empty components: pipeline (here
+// with file_cache), setting the distributed cache discovery endpoint in the environment
+// must not silently leave file_cache in place — the resulting pipeline must
+// either error out with the mutual-exclusion message, or reflect the CLI
+// intent by containing distributed_cache + block_cache and dropping file_cache.
+func (suite *mountTestSuite) TestDistributedCacheCLIOverridesExplicitFileCachePipeline() {
+	defer suite.cleanupTest()
+
+	mntDir, err := os.MkdirTemp("", "mntdir")
+	suite.assert.NoError(err)
+	defer os.RemoveAll(mntDir)
+
+	confFile, err := os.CreateTemp("", "conf*.yaml")
+	suite.assert.NoError(err)
+	confFileName := confFile.Name()
+	defer os.Remove(confFileName)
+
+	_, err = confFile.WriteString(`
+read-only: true
+components:
+  - libfuse
+  - file_cache
+  - attr_cache
+  - azstorage
+azstorage:
+  account-name: myAccountName
+  account-key: myAccountKey
+  mode: key
+  endpoint: myEndpoint
+  container: myContainer
+`)
+	suite.assert.NoError(err)
+	confFile.Close()
+
+	suite.T().Setenv(distCacheDiscoveryEnv, "example.com:9065")
+	op, _ := executeCommandC(
+		rootCmd,
+		"mount",
+		mntDir,
+		fmt.Sprintf("--config-file=%s", confFileName),
+	)
+
+	// Either the mutual-exclusion gate fires (preferred, explicit user
+	// signal), or the CLI override wins. Silently keeping file_cache in the
+	// pipeline while a discovery endpoint was requested is
+	// the bug we're guarding against.
+	if strings.Contains(op, "distributed_cache is a single configuration surface") {
+		return
+	}
+	suite.assert.Contains(options.Components, "block_cache")
+	suite.assert.Contains(options.Components, "distributed_cache")
+	suite.assert.NotContains(options.Components, "file_cache")
+}
+
+func (suite *mountTestSuite) TestDistributedCacheCLIWithFuseRoOptionPasses() {
+	defer suite.cleanupTest()
+
+	mntDir, err := os.MkdirTemp("", "mntdir")
+	suite.assert.NoError(err)
+	defer os.RemoveAll(mntDir)
+
+	confFile, err := os.CreateTemp("", "conf*.yaml")
+	suite.assert.NoError(err)
+	confFileName := confFile.Name()
+	defer os.Remove(confFileName)
+
+	_, err = confFile.WriteString(configDistCacheCLIBase)
+	suite.assert.NoError(err)
+	confFile.Close()
+
+	// Users should be able to satisfy the distributed_cache read-only gate
+	// with the FUSE-style `-o ro` option, not just `--read-only`.
+	suite.T().Setenv(distCacheDiscoveryEnv, "example.com:9065")
+	op, err := executeCommandC(
+		rootCmd,
+		"mount",
+		mntDir,
+		fmt.Sprintf("--config-file=%s", confFileName),
+		"-o",
+		"ro",
+	)
+	suite.assert.Error(err)
+	suite.assert.NotContains(op, "distributed cache is allowed only for read-only mounts")
+	var endpoint string
+	suite.assert.NoError(config.UnmarshalKey("distributed_cache.discovery-endpoint", &endpoint))
+	suite.assert.Equal("example.com:9065", endpoint)
+}
+
+func (suite *mountTestSuite) TestDistributedCacheCLIWithFuseRoTrueOptionPasses() {
+	defer suite.cleanupTest()
+
+	mntDir, err := os.MkdirTemp("", "mntdir")
+	suite.assert.NoError(err)
+	defer os.RemoveAll(mntDir)
+
+	confFile, err := os.CreateTemp("", "conf*.yaml")
+	suite.assert.NoError(err)
+	confFileName := confFile.Name()
+	defer os.Remove(confFileName)
+
+	_, err = confFile.WriteString(configDistCacheCLIBase)
+	suite.assert.NoError(err)
+	confFile.Close()
+
+	// `-o ro=true` is the equivalent long form of `-o ro`.
+	suite.T().Setenv(distCacheDiscoveryEnv, "example.com:9065")
+	op, err := executeCommandC(
+		rootCmd,
+		"mount",
+		mntDir,
+		fmt.Sprintf("--config-file=%s", confFileName),
+		"-o",
+		"ro=true",
+	)
+	suite.assert.Error(err)
+	suite.assert.NotContains(op, "distributed cache is allowed only for read-only mounts")
+	var endpoint string
+	suite.assert.NoError(config.UnmarshalKey("distributed_cache.discovery-endpoint", &endpoint))
+	suite.assert.Equal("example.com:9065", endpoint)
+}
+
+func (suite *mountTestSuite) TestDistributedCacheCLIWithBlockCache() {
+	defer suite.cleanupTest()
+
+	mntDir, err := os.MkdirTemp("", "mntdir")
+	suite.assert.NoError(err)
+	defer os.RemoveAll(mntDir)
+
+	confFile, err := os.CreateTemp("", "conf*.yaml")
+	suite.assert.NoError(err)
+	confFileName := confFile.Name()
+	defer os.Remove(confFileName)
+
+	_, err = confFile.WriteString(configDistCacheWithBlockCache)
+	suite.assert.NoError(err)
+	confFile.Close()
+
+	op, err := executeCommandC(
+		rootCmd,
+		"mount",
+		mntDir,
+		fmt.Sprintf("--config-file=%s", confFileName),
+	)
+	suite.assert.Error(err)
+	suite.assert.Contains(op, "distributed_cache is a single configuration surface")
+}
+
+func (suite *mountTestSuite) TestDistributedCacheCLIWithFileCache() {
+	defer suite.cleanupTest()
+
+	mntDir, err := os.MkdirTemp("", "mntdir")
+	suite.assert.NoError(err)
+	defer os.RemoveAll(mntDir)
+
+	confFile, err := os.CreateTemp("", "conf*.yaml")
+	suite.assert.NoError(err)
+	confFileName := confFile.Name()
+	defer os.Remove(confFileName)
+
+	_, err = confFile.WriteString(configDistCacheWithFileCache)
+	suite.assert.NoError(err)
+	confFile.Close()
+
+	op, err := executeCommandC(
+		rootCmd,
+		"mount",
+		mntDir,
+		fmt.Sprintf("--config-file=%s", confFileName),
+	)
+	suite.assert.Error(err)
+	suite.assert.Contains(op, "distributed_cache is a single configuration surface")
+}
+
+func (suite *mountTestSuite) TestDistributedCacheDiscoveryEndpointEnv() {
+	defer suite.cleanupTest()
+
+	mntDir, err := os.MkdirTemp("", "mntdir")
+	suite.assert.NoError(err)
+	defer os.RemoveAll(mntDir)
+
+	confFile, err := os.CreateTemp("", "conf*.yaml")
+	suite.assert.NoError(err)
+	confFileName := confFile.Name()
+	defer os.Remove(confFileName)
+
+	_, err = confFile.WriteString(configDistCacheCLIBase)
+	suite.assert.NoError(err)
+	confFile.Close()
+
+	suite.T().Setenv(distCacheDiscoveryEnv, "cli.example.com:9065")
+	_, err = executeCommandC(
+		rootCmd,
+		"mount",
+		mntDir,
+		fmt.Sprintf("--config-file=%s", confFileName),
+	)
+	suite.assert.Error(err)
+
+	var endpoint string
+	err = config.UnmarshalKey("distributed_cache.discovery-endpoint", &endpoint)
+	suite.assert.NoError(err)
+	suite.assert.Equal("cli.example.com:9065", endpoint)
+}
+
+func (suite *mountTestSuite) TestDistributedCacheDNSServerEnv() {
+	defer suite.cleanupTest()
+
+	mntDir, err := os.MkdirTemp("", "mntdir")
+	suite.assert.NoError(err)
+	defer os.RemoveAll(mntDir)
+
+	confFile, err := os.CreateTemp("", "conf*.yaml")
+	suite.assert.NoError(err)
+	confFileName := confFile.Name()
+	defer os.Remove(confFileName)
+
+	_, err = confFile.WriteString(configDistCacheCLIBase)
+	suite.assert.NoError(err)
+	confFile.Close()
+
+	suite.T().Setenv(distCacheDiscoveryEnv, "example.com:9065")
+	suite.T().Setenv(distCacheDNSServerEnv, "10.0.0.10:53")
+	_, err = executeCommandC(
+		rootCmd,
+		"mount",
+		mntDir,
+		fmt.Sprintf("--config-file=%s", confFileName),
+	)
+	suite.assert.Error(err)
+
+	var dnsServer string
+	err = config.UnmarshalKey("distributed_cache.dns-server", &dnsServer)
+	suite.assert.NoError(err)
+	suite.assert.Equal("10.0.0.10:53", dnsServer)
 }
 
 func TestMountCommand(t *testing.T) {

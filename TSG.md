@@ -250,9 +250,22 @@ To make it work with writeback-cache : Add `ignore-open-flags: true` under libfu
 
 For non-HNS accounts Cloudfuse expects special directory marker files to exist in container to identify a directory. If these files do not exist then `virtual-directory: true` in `azstorage` section is required.
 
-### 10. File size and LMT are updated but file contents are not refreshed
+### 10. Objects modified outside Cloudfuse show stale attributes or contents
 
-If user is observing that list or stat call to file shows updated time or size but contents are not reflecting accordingly, first confirm with Cloudfuse logs that file was indeed downloaded afresh. If file-cache-timeout has not expired then Cloudfuse will keep using the current version of file persisted on temp cache and contents will not be refreshed. If Cloudfuse has downloaded the latest file and user still observes stale contents then clear the kernel page-cache manually using ```sysctl -w vm.drop_caches=3``` command.
+On Linux, Cloudfuse enables FUSE writeback caching by default on libfuse3 mounts. For regular files, Linux preserves the kernel's `size`, `mtime`, and `ctime` values while writeback caching is enabled because local buffered writes may be newer than the values returned by the filesystem. As a result, even when the libfuse attribute timeout expires and Cloudfuse returns attributes refreshed from cloud storage, `stat` may continue to report the kernel's values. Setting `libfuse.attribute-expiration-sec` alone does not provide attribute freshness for objects modified by another client or service. See the [Linux FUSE implementation](https://github.com/torvalds/linux/blob/3d6d817622b0a9721e3cc404df3469171582be13/fs/fuse/inode.c#L326) for details.
+
+When objects can be modified by an entity other than Cloudfuse, mount with `--disable-kernel-cache` and configure the Cloudfuse attribute-cache timeout:
+
+```yaml
+disable-kernel-cache: true
+
+attr_cache:
+    timeout-sec: <seconds>
+```
+
+`disable-kernel-cache` bypasses the kernel file cache and sets the libfuse entry, attribute, and negative-entry timeouts to `0`. `attr_cache.timeout-sec` then controls how long the Cloudfuse `attr_cache` component may retain attributes. Set it to `0` to refresh attributes on every `GetAttr` request, or use a positive value to choose the acceptable metadata staleness window.
+
+File content caching is separate from attribute caching. If `file_cache` is enabled, configure `file_cache.timeout-sec` for the required content freshness; use `0` when cached file contents must be revalidated immediately. If Cloudfuse has downloaded the latest file and you still observe stale contents, clear the kernel page cache manually using ```sysctl -w vm.drop_caches=3```.
 
 ## Problems with build
 

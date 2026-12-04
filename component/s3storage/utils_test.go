@@ -99,6 +99,46 @@ func (s *utilsTestSuite) TestParseS3errGetObjectInvalidRange() {
 	assert.Equal(err, getObjectS3Err)
 }
 
+func (s *utilsTestSuite) TestParseS3errInvalidArgument() {
+	assert := assert.New(s.T())
+
+	for _, code := range []string{"InvalidURI", "InvalidArgument", "InvalidObjectName"} {
+		s3Err := generateS3Error("GetObject", 400, &smithy.GenericAPIError{
+			Code:    code,
+			Message: "invalid request",
+			Fault:   smithy.FaultClient,
+		})
+		err := parseS3Err(s3Err, "test")
+		assert.Equal(syscall.EINVAL, err, code)
+	}
+}
+
+func (s *utilsTestSuite) TestParseS3errHeadObjectBadRequest() {
+	assert := assert.New(s.T())
+
+	// HEAD responses have no body, so the only signal is the HTTP status
+	s3Err := generateS3Error("HeadObject", 400, &smithy.GenericAPIError{
+		Code:    "BadRequest",
+		Message: "Bad Request",
+		Fault:   smithy.FaultClient,
+	})
+	err := parseS3Err(s3Err, "HeadObject test")
+	assert.Equal(syscall.EINVAL, err)
+}
+
+func (s *utilsTestSuite) TestParseS3errHeadBucketBadRequestUnchanged() {
+	assert := assert.New(s.T())
+
+	// A 400 from other operations, like HeadBucket at mount, is not a name problem
+	s3Err := generateS3Error("HeadBucket", 400, &smithy.GenericAPIError{
+		Code:    "BadRequest",
+		Message: "Bad Request",
+		Fault:   smithy.FaultClient,
+	})
+	err := parseS3Err(s3Err, "test")
+	assert.NotEqual(syscall.EINVAL, err)
+}
+
 func generateS3Error(operation string, httpStatusCode int, apiErr error) *smithy.OperationError {
 	return &smithy.OperationError{
 		ServiceID:     "S3",
