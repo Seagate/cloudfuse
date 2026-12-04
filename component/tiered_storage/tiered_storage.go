@@ -523,7 +523,8 @@ func (c *TieredStorage) RenameDir(options internal.RenameDirOptions) error {
 	}()
 
 	// don't start something we can't finish
-	if _, err := c.checkCloudReachable(options.Src); err != nil {
+	getAttrErr, err := c.checkCloudReachable(options.Src)
+	if err != nil {
 		return err
 	}
 
@@ -578,11 +579,16 @@ func (c *TieredStorage) RenameDir(options internal.RenameDirOptions) error {
 	}
 
 	// Rename in the cloud
-	cloudErr := c.NextComponent().RenameDir(options)
-	// ensure parent directory exists in the cloud
-	if cloudErr == nil {
-		_ = c.mkdirAllCloud(getParentDir(options.Dst))
+	cloudErr := getAttrErr
+	if getAttrErr == nil {
+		// ensure dst parent directory exists in the cloud
+		cloudErr = c.mkdirAllCloud(getParentDir(options.Dst))
+		// rename
+		if cloudErr == nil {
+			cloudErr = c.NextComponent().RenameDir(options)
+		}
 	}
+
 	// ignore ErrNotExist for directories that exist only locally
 	neverUploaded := srcLocalExists && errors.Is(cloudErr, os.ErrNotExist)
 	// revert on failure
