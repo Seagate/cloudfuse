@@ -1396,7 +1396,9 @@ func (suite *tieredStorageTestSuite) TestCreateFileRejectsExistingCloudObject() 
 	suite.Require().NoError(err)
 	suite.Require().NoError(suite.loopback.ReleaseFile(internal.ReleaseFileOptions{Handle: handle}))
 
-	_, err = suite.tieredStorage.CreateFile(internal.CreateFileOptions{Name: path, Mode: 0644})
+	_, err = suite.tieredStorage.OpenFile(internal.OpenFileOptions{
+		Name: path, Flags: os.O_CREATE | os.O_EXCL | os.O_RDWR, Mode: 0644,
+	})
 	suite.assert.ErrorIs(err, syscall.EEXIST)
 }
 
