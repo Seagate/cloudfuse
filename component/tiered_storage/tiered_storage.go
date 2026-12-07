@@ -365,20 +365,16 @@ func (c *TieredStorage) treePath(tree, name string) string {
 
 // Directory operations
 func (c *TieredStorage) CreateDir(options internal.CreateDirOptions) error {
-	// exists?
-	if _, err := c.GetAttr(internal.GetAttrOptions{Name: options.Name}); err == nil {
-		return syscall.EEXIST
-	} else if !errors.Is(err, os.ErrNotExist) {
-		log.Err("TieredStorage::CreateDir : %s GetAttr failed [%v]", options.Name, err)
-		return err
-	}
+	// don't depend on cloud availability. existence is probably already ensured by the caller
+
 	// local
 	localPath := c.localPath(options.Name)
 	if err := os.MkdirAll(localPath, dirPerm); err != nil {
 		log.Err("TieredStorage::CreateDir : %s MkdirAll failed [%v]", options.Name, err)
 		return err
 	}
-	// the cloud will be updated on eviction
+
+	// cloud will be updated on eviction
 
 	return nil
 }
