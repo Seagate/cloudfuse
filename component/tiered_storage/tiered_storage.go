@@ -913,13 +913,6 @@ func (c *TieredStorage) CreateFile(
 	flock := c.fileLocks.Get(options.Name)
 	flock.Lock()
 	defer flock.Unlock()
-	// collision check
-	_, err := c.GetAttr(internal.GetAttrOptions{Name: options.Name})
-	if err == nil {
-		return nil, syscall.EEXIST
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
 	// create
 	if err := c.createEmptyLocal(options.Name); err != nil {
 		return nil, err
@@ -980,7 +973,8 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 	log.Trace("TieredStorage::OpenFile : name=%s flags=%d", options.Name, options.Flags)
 	localPath := c.localPath(options.Name)
 	cachePath := c.cachePath(options.Name)
-	exclusive := options.Flags&os.O_CREATE != 0 && options.Flags&os.O_EXCL != 0
+	create := options.Flags&os.O_CREATE != 0
+	exclusive := create && options.Flags&os.O_EXCL != 0
 	truncate := options.Flags&os.O_TRUNC != 0
 
 	flock := c.fileLocks.Get(options.Name)
@@ -989,7 +983,7 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 
 	// find file
 	path, cached, created := "", false, false
-	var truncatedSize int64
+	var sizeOnHost int64
 	if info, err := os.Lstat(localPath); err == nil {
 		log.Trace("TieredStorage::OpenFile : %s in local", options.Name)
 		if exclusive {
@@ -1001,7 +995,7 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 			return nil, syscall.ELOOP
 		}
 		path = localPath
-		truncatedSize = info.Size()
+		sizeOnHost = info.Size()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		log.Err("TieredStorage::OpenFile : %s Lstat failed (local) [%v]", options.Name, err)
 		return nil, err
@@ -1018,7 +1012,7 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 				return nil, err
 			}
 			path, cached = localPath, false
-			truncatedSize = info.Size()
+			sizeOnHost = info.Size()
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		log.Err("TieredStorage::OpenFile : %s Lstat failed (cache) [%v]", options.Name, err)
@@ -1027,9 +1021,12 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 		// cloud
 		_, err := c.NextComponent().GetAttr(internal.GetAttrOptions{Name: options.Name})
 		switch {
+		case err == nil && exclusive:
+			log.Err("TieredStorage::OpenFile : %s already exists (cloud)", options.Name)
+			return nil, syscall.EEXIST
 		case errors.Is(err, os.ErrNotExist):
 			log.Trace("TieredStorage::OpenFile : %s does not exist", options.Name)
-			if options.Flags&os.O_CREATE == 0 {
+			if !create {
 				return nil, syscall.ENOENT
 			}
 			if err := c.createEmptyLocal(options.Name); err != nil {
@@ -1037,13 +1034,10 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 				return nil, err
 			}
 			path, created = localPath, true
-		case err != nil:
-			log.Err("TieredStorage::OpenFile : %s GetAttr failed [%v]", options.Name, err)
-			return nil, err
-		case exclusive:
-			log.Err("TieredStorage::OpenFile : %s already exists (cloud)", options.Name)
-			return nil, syscall.EEXIST
 		case truncate:
+			// Typically, stat (GetAttr) is called before open (OpenFile). So, if err != nil,
+			// give truncate precedence over checking cloud existence for exclusive.
+
 			// local
 			log.Trace("TieredStorage::OpenFile : %s truncate (cloud)", options.Name)
 			if err := c.createEmptyLocal(options.Name); err != nil {
@@ -1051,12 +1045,17 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 				return nil, err
 			}
 			path = localPath
+
 			// delete in cloud
 			if err := c.NextComponent().
 				DeleteFile(internal.DeleteFileOptions{Name: options.Name}); err != nil {
 				// No need to act on cloud delete failure, since local will mask it
 				log.Err("TieredStorage::OpenFile : %s cloud delete failed [%v]", options.Name, err)
 			}
+		case err != nil:
+			// without truncate, we need to know whether the file is in the cloud or not
+			log.Err("TieredStorage::OpenFile : %s GetAttr failed [%v]", options.Name, err)
+			return nil, err
 		default:
 			log.Trace("TieredStorage::OpenFile : %s in cloud", options.Name)
 			if c.NextComponent().CloudConnected() {
@@ -1076,13 +1075,14 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 		}
 	}
 
+	// perform the actual open operation (if O_TRUNC is set, it is done by this operation)
 	handle, err := c.openHandle(options.Name, path, options.Flags, cached, flock)
 	if err != nil {
 		log.Err("TieredStorage::OpenFile : %s openHandle failed [%v]", options.Name, err)
 		return nil, err
 	}
 	if truncate {
-		c.diskUsage.Add(-truncatedSize)
+		c.diskUsage.Add(-sizeOnHost)
 	}
 	if created || truncate {
 		handle.SetDirty(c.fileLocks)
