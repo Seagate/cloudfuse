@@ -1388,7 +1388,7 @@ func TestCheckCloudReachable(t *testing.T) {
 	}
 }
 
-func (suite *tieredStorageTestSuite) TestCreateFileRejectsExistingCloudObject() {
+func (suite *tieredStorageTestSuite) TestOpenFileExclusiveRejectsExistingCloudObject() {
 	defer suite.cleanupTest()
 
 	const path = "existing-cloud"
