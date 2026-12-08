@@ -323,7 +323,7 @@ Use `tiered_storage` for on-prem-first configurations, when you want cloud stora
 
 > **Note:** With `tiered_storage`, your bucket does **not** hold a complete copy of your data. New and recently used files stay only on local disk, and they move to the cloud only when local storage fills up. If you browse the bucket directly or mount it from another machine, you will see only the files that have overflowed, and your newest data will be missing. Don't use `tiered_storage` for remote access, sharing between machines, or backup.
 
-See [sampleTieredStorageConfigS3.yaml](sample_configs/sampleTieredStorageConfigS3.yaml) and [baseConfig.yaml](setup/baseConfig.yaml) for configuration, and [DESIGN.md](component/tiered_storage/DESIGN.md) for implementation details.
+See [sampleTieredStorageConfigS3.yaml](sample_configs/sampleTieredStorageConfigS3.yaml) and [baseConfig.yaml](setup/baseConfig.yaml) for configuration, and [DESIGN.md](component/tiered_storage/DESIGN.md) for details.
 
 ### How Tiered Storage Works
 
@@ -335,22 +335,22 @@ The `tiered_storage` `path` is a directory that only Cloudfuse uses. Local data 
 | `<path>/cache` | Working copies of cloud files currently in use. Cleared at every mount. |
 
 - New files are created in `local`.
-- When the combined size of `local` and `cache` rises above `high-threshold` percent of `max-size-mb`, Cloudfuse uploads the least recently used closed files to the cloud and deletes their local copies, until usage is below `low-threshold` percent.
-- Opening a cloud file downloads a temporary copy into `cache`. The copy is deleted when the file is closed.
+- When storage utilization rises above `high-threshold` percent of `max-size-mb`, Cloudfuse uploads the least recently used files to the cloud and deletes their local copies, until usage is below `low-threshold` percent.
+- Opening an uploaded file downloads a temporary copy into `cache`. The copy is deleted when the file is closed.
 - Cloudfuse will fail to start if `path` contains anything other than `local` and `cache`.
 - `max-size-mb` is not a hard limit. Eviction runs in the background, so usage can exceed it briefly. If the disk itself fills up, writes fail with a "no space" error. `max-size-mb` defaults to 80% of free disk space.
 
 ### Migrating Existing Local Storage to Tiered Storage
 
-To add cloud capacity to existing local storage, move the existing data into `<path>/local`, then mount Cloudfuse where the data used to be. Applications keep using the same location, and Cloudfuse moves older files to the cloud as local storage fills up.
-For example, see the [Windows example](#windows-example) below.
+To add cloud capacity to existing local storage, move the existing data into `<path>/local`, then mount Cloudfuse where the data used to be. This allows applications to keep using the same storage location, and Cloudfuse moves older files to the cloud as local storage fills up.
+See the [Windows example](#windows-example) below.
 
 Tips:
 
 - **Use a dedicated container or prefix** for each tiered mount. If a local file has the same name as an existing cloud object, it will overwrite the cloud object when it is uploaded.
 - **Put `path` on the same volume as the existing data**, so that moving data into it is a fast rename instead of a copy.
 - **`path` can be the root of a drive or filesystem.** Move everything else at that root into `<path>/local` first.
-- **Stop applications before mounting**
+- **Stop applications before migrating and mounting**
 
 #### Windows Example
 
@@ -358,53 +358,74 @@ To expand drive `D:`:
 
 1. Stop all applications that use `D:`.
 2. In Disk Management, change the drive letter of the existing volume from `D:` to `E:`.
-3. Create the folder `E:\local`, and move all of your data from `E:\` into it. If hidden files are visible, leave the system folders where they are.
-4. In your config file, set:
+3. Create the folder `E:\local`, and move everything else in `E:\` into it. If hidden files are visible, leave the system folders where they are.
+4. In your configuration file, set:
 
    ```yaml
    tiered_storage:
      path: E:\
-     # optionally, configure how tiered_storage manages space
-     # max-size-mb: ...
-     # high-threshold: ...
-     # low-threshold: ...
    ```
 
 5. Mount Cloudfuse as `D:`:
 
    ```bash
-   cloudfuse mount D: --config-file=<config file>
+   cloudfuse mount D: --config-file=<configuration file> --enable-remount-system
    ```
 
 6. Check that your files appear in `D:`, then start your applications.
 
-Run `cloudfuse service install` so that `D:` is remounted at login after a restart.
+#### Linux Example - Dedicated Disk
 
-#### Linux Example
+To expand a dedicated filesystem mounted at `/mnt/myDrive`:
 
-To expand `/data`, if `/data` is a normal directory:
+1. Stop all applications accessing `/mnt/myDrive`.
+2. Permanently change the filesystem's mount location. For example:
+  ```bash
+  sudo umount /mnt/myDrive # unmount
+  sudo mkdir /mnt/myPhysicalDrive # create the new mount path
+  sudo cp /etc/fstab ~/fstab_backup # back up fstab just in case
+  sudoedit /etc/fstab # *manual edit:* find the mount entry and change /mnt/myDrive to /mnt/myPhysicalDrive
+  sudo findmnt --verify # check fstab for errors before continuing (*correct any errors before continuing!*)
+  sudo systemctl daemon-reload # load fstab's new contents into memory (on systemd systems)
+  sudo mount /mnt/myPhysicalDrive # mount at the new location
+  findmnt --mountpoint /mnt/myPhysicalDrive # verify mount
+  ```
+3. Move existing data into `local`:
+  ```bash
+  cd /mnt/myPhysicalDrive
+  sudo mkdir local
+  sudo find . -mindepth 1 -maxdepth 1 ! -name local ! -name lost+found -exec mv -t local {} +
+  ```
+4. Set `tiered_storage` `path` to `/mnt/myPhysicalDisk`, and mount Cloudfuse at `/mnt/myDisk`:
+  ```yaml
+  tiered_storage:
+    path: /mnt/myPhysicalDisk
+  ```
+  ```bash
+  cloudfuse mount /mnt/myDrive --config-file=<config_file_path> --enable-remount-system --remount-system-user <mount_owner>
+  ```
+5. Check that your files appear in `/mnt/myDrive`, then start your applications.
 
-```bash
-sudo mkdir /data-tiered
-sudo mv /data /data-tiered/local
-sudo mkdir /data
-```
+#### Linux Example - Normal Directory
 
-If `/data` is the mount point of its own disk, mount that disk somewhere else instead (for example `/mnt/data-disk`, updating `/etc/fstab`), and move its contents into a `local` folder at its root:
+To expand the capacity of a regular directory with path `/data`:
 
-```bash
-sudo mkdir /mnt/data-disk/local
-cd /mnt/data-disk
-sudo find . -mindepth 1 -maxdepth 1 ! -name local ! -name lost+found -exec mv -t local {} +
-```
-
-Then set `tiered_storage` `path` to `/data-tiered` (or `/mnt/data-disk`), and mount Cloudfuse at `/data`:
-
-```bash
-cloudfuse mount /data --config-file=<config file>
-```
-
-Run Cloudfuse as a user that can read and write all of the moved files. To mount at boot, before your applications start, see [Setup for systemd instructions](setup/readme.md).
+1. Stop all applications accessing `/data`.
+2. Choose a path for `tiered_storage` `path` (e.g. `/data-tiered`). Create the path on the same drive as the existing data, and move the data into place with a simple rename:
+  ```bash
+  sudo mkdir /data-tiered
+  sudo mv /data /data-tiered/local
+  sudo mkdir /data
+  ```
+3. Set `tiered_storage` `path` to `/data-tiered`, and mount Cloudfuse at `/data`:
+  ```yaml
+  tiered_storage:
+    path: /data-tiered
+  ```
+  ```bash
+  cloudfuse mount /data --config-file=<config_file_path> --enable-remount-system --remount-system-user <mount_owner>
+  ```
+4. Check that your files appear in `/data`, then start your applications.
 
 #### After Migrating
 
