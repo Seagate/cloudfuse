@@ -597,7 +597,7 @@ var mountCmd = &cobra.Command{
 				if options.ServiceUser == "" {
 					return fmt.Errorf(
 						"mount: service user is required when enabling remount as system on Linux. " +
-							"Pass --service-remount-user with the user the service will run as on remount",
+							"Pass --remount-system-user with the user the service will run as on remount",
 					)
 				}
 
