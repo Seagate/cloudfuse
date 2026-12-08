@@ -382,17 +382,23 @@ func (c *TieredStorage) CreateDir(options internal.CreateDirOptions) error {
 // Delete empty directory (emptiness is guaranteed by the caller)
 func (c *TieredStorage) DeleteDir(options internal.DeleteDirOptions) error {
 	// fail fast
-	if _, err := c.checkCloudReachable(options.Name); err != nil {
+	cloudErr, err := c.checkCloudReachable(options.Name)
+	if err != nil {
+		log.Err("TieredStorage::DeleteDir : %s network failed [%v]", options.Name, err)
 		return err
 	}
 	// cloud
-	cloudErr := c.NextComponent().DeleteDir(options)
-	if cloudErr != nil && !errors.Is(cloudErr, os.ErrNotExist) {
-		return cloudErr
+	if cloudErr == nil {
+		cloudErr = c.NextComponent().DeleteDir(options)
+		if cloudErr != nil && !errors.Is(cloudErr, os.ErrNotExist) {
+			log.Err("TieredStorage::DeleteDir : %s cloud failed [%v]", options.Name, cloudErr)
+			return cloudErr
+		}
 	}
 	// local
 	localErr := os.Remove(c.localPath(options.Name))
 	if localErr != nil && !errors.Is(localErr, os.ErrNotExist) {
+		log.Err("TieredStorage::DeleteDir : %s local delete failed [%v]", options.Name, localErr)
 		return localErr
 	}
 	if err := os.Remove(c.cachePath(options.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -519,8 +525,9 @@ func (c *TieredStorage) RenameDir(options internal.RenameDirOptions) error {
 	}()
 
 	// don't start something we can't finish
-	getAttrErr, err := c.checkCloudReachable(options.Src)
+	cloudErr, err := c.checkCloudReachable(options.Src)
 	if err != nil {
+		log.Err("TieredStorage::RenameDir : %s network failed [%v]", options.Src, err)
 		return err
 	}
 
@@ -554,6 +561,7 @@ func (c *TieredStorage) RenameDir(options internal.RenameDirOptions) error {
 			continue
 		} else if err != nil {
 			revert()
+			log.Err("TieredStorage::RenameDir : %s -> %s lstat failed [%v]", m.from, m.to, err)
 			return err
 		}
 		// remember whether the *local* source directory existed before the move
@@ -569,14 +577,14 @@ func (c *TieredStorage) RenameDir(options internal.RenameDirOptions) error {
 		// revert on error
 		if err != nil {
 			revert()
+			log.Err("TieredStorage::RenameDir : %s -> %s local failed [%v]", m.from, m.to, err)
 			return err
 		}
 		moved = append(moved, m)
 	}
 
 	// Rename in the cloud
-	cloudErr := getAttrErr
-	if getAttrErr == nil {
+	if cloudErr == nil {
 		// ensure dst parent directory exists in the cloud
 		cloudErr = c.mkdirAllCloud(getParentDir(options.Dst))
 		// rename
@@ -679,14 +687,14 @@ func (c *TieredStorage) listPrefix(dir string) ([]string, error) {
 // avoids holding locks through SDK retries and exposing mixed local/cloud
 // state. Offline, only a plain not-exist from GetAttr lets the change go
 // ahead. It is a hint: callers still handle cloud failures afterwards.
-func (c *TieredStorage) checkCloudReachable(name string) (getAttrErr error, cloudErr error) {
+func (c *TieredStorage) checkCloudReachable(name string) (getAttrErr error, networkErr error) {
 	_, getAttrErr = c.NextComponent().GetAttr(internal.GetAttrOptions{Name: name})
 	// prevent access if we're offline and the object might exist
 	if !c.NextComponent().CloudConnected() && !errors.Is(getAttrErr, os.ErrNotExist) {
 		log.Err("TieredStorage::checkCloudReachable : %s access denied (offline)", name)
-		cloudErr = common.NewCloudUnreachableError(errors.New("cloud storage is disconnected"))
+		networkErr = common.NewCloudUnreachableError(errors.New("cloud storage is disconnected"))
 	}
-	return getAttrErr, cloudErr
+	return getAttrErr, networkErr
 }
 
 // localAttr describes a local file or directory. Local modes are private, so
@@ -929,18 +937,27 @@ func (c *TieredStorage) DeleteFile(options internal.DeleteFileOptions) error {
 	flock.Lock()
 	defer flock.Unlock()
 
-	if _, err := c.checkCloudReachable(options.Name); err != nil {
+	cloudErr, err := c.checkCloudReachable(options.Name)
+	if err != nil {
+		log.Err("TieredStorage::DeleteFile : %s cloud unreachable [%v]", options.Name, err)
 		return err
 	}
 
-	// Delete in the cloud first, so a stale cloud copy cannot resurface once
-	// the local copy is gone. A local-owned file may never have been uploaded.
-	cloudErr := c.NextComponent().DeleteFile(options)
-	if cloudErr != nil && !errors.Is(cloudErr, os.ErrNotExist) {
-		return cloudErr
+	if cloudErr == nil {
+		// Delete in the cloud first, so a stale cloud copy cannot resurface once
+		// the local copy is gone. A local-owned file may never have been uploaded.
+		cloudErr = c.NextComponent().DeleteFile(options)
+		if cloudErr != nil && !errors.Is(cloudErr, os.ErrNotExist) {
+			log.Err(
+				"TieredStorage::DeleteFile : %s cloud delete failed [%v]",
+				options.Name,
+				cloudErr,
+			)
+			return cloudErr
+		}
 	}
-	found := cloudErr == nil
 
+	found := cloudErr == nil
 	// Open handles stay valid after the file is removed.
 	for _, path := range []string{c.localPath(options.Name), c.cachePath(options.Name)} {
 		err := c.removeFile(path)
@@ -948,7 +965,7 @@ func (c *TieredStorage) DeleteFile(options internal.DeleteFileOptions) error {
 			found = true
 		} else if !errors.Is(err, os.ErrNotExist) {
 			log.Err(
-				"TieredStorage::DeleteFile : %s deleted in cloud, but not locally [%v]",
+				"TieredStorage::DeleteFile : %s deleted in cloud but not locally [%v]",
 				options.Name,
 				err,
 			)
@@ -1364,10 +1381,10 @@ func (c *TieredStorage) RenameFile(options internal.RenameFileOptions) error {
 	srcCache := c.cachePath(options.Src)
 	dstLocal := c.localPath(options.Dst)
 	dstCache := c.cachePath(options.Dst)
-	getAttrErr, cloudErr := c.checkCloudReachable(options.Src)
-	if cloudErr != nil {
-		log.Err("TieredStorage::RenameFile : %s offline [%v]", options.Src, cloudErr)
-		return cloudErr
+	getAttrErr, networkErr := c.checkCloudReachable(options.Src)
+	if networkErr != nil {
+		log.Err("TieredStorage::RenameFile : %s offline [%v]", options.Src, networkErr)
+		return networkErr
 	} else if getAttrErr != nil && !errors.Is(getAttrErr, os.ErrNotExist) {
 		log.Err("TieredStorage::RenameFile : %s cloud stat failed [%v]", options.Src, getAttrErr)
 		return getAttrErr
