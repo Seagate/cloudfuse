@@ -29,7 +29,7 @@ The namespace belongs to one local storage path and the cloud location mounted w
 The tiered root contains two directories:
 
 | Location | Purpose |
-|---|---|
+| --- | --- |
 | `local/` | Authoritative local files and directories |
 | `cache/` | Temporary copies of open cloud-owned files |
 
@@ -41,11 +41,11 @@ stateDiagram-v2
     state "cache/<br>(cloud-owned)" as Cache
     state "cloud only" as Cloud
     [*] --> Local: create
+    Local --> Cloud: evict
+    Cloud --> Local: overwrite
     Cloud --> Cache: open
     Cache --> Cloud: close
-    Cloud --> Local: overwrite
     Cache --> Local: modify
-    Local --> Cloud: evict
 ```
 
 - New files are created in `local/`.
@@ -69,7 +69,7 @@ At startup, Cloudfuse clears `cache/` and scans all files in `local/` into the l
 There is no journal. After an interruption, ownership is reconstructed from the local and cloud copies:
 
 | Interruption | State after restart |
-|---|---|
+| --- | --- |
 | Download stops while writing to `cache/` | `cache/` is cleared; the cloud copy remains authoritative. |
 | Promotion moves a file to `local/` before deleting its cloud copy | The local copy is authoritative; a stale cloud copy may remain masked. |
 | Eviction uploads a file before removing it from `local/` | The local copy remains authoritative; eviction can be retried. |
@@ -122,5 +122,5 @@ Cloud storage does not provide atomic directory renames. Each evicted file is re
 
 ### Deferred work
 
-* Offline directory listings fail rather than return incomplete results that could hide evicted files.
-* `max-size-mb` is not a hard local-space limit.
+- Offline directory listings fail rather than return incomplete results that could hide evicted files.
+- `max-size-mb` is not a hard local-space limit.
