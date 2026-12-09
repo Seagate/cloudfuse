@@ -403,7 +403,7 @@ func (c *TieredStorage) DeleteDir(options internal.DeleteDirOptions) error {
 	}
 	if err := os.Remove(c.cachePath(options.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		// just log it - the request is still successful
-		log.Warn("TieredStorage::DeleteDir : %s failed to clear cache copy", options.Name)
+		log.Warn("TieredStorage::DeleteDir : %s cache cleanup failed [%v]", options.Name, err)
 	}
 	// not found
 	if errors.Is(localErr, os.ErrNotExist) && errors.Is(cloudErr, os.ErrNotExist) {
@@ -420,6 +420,7 @@ func (c *TieredStorage) IsDirEmpty(options internal.IsDirEmptyOptions) bool {
 		return false
 	}
 	if localErr != nil && !errors.Is(localErr, os.ErrNotExist) {
+		log.Err("TieredStorage::IsDirEmpty : %s local read failed [%v]", options.Name, localErr)
 		return false
 	}
 	// cloud - check GetAttr first, to save a List call
@@ -448,6 +449,9 @@ func (c *TieredStorage) StreamDir(
 		for _, entry := range entries {
 			info, err := entry.Info()
 			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					log.Warn("TieredStorage::StreamDir : %s stat failed [%v]", entry.Name(), err)
+				}
 				continue
 			}
 			entryName := common.JoinUnixFilepath(options.Name, entry.Name())
@@ -823,14 +827,18 @@ func (c *TieredStorage) openFileInternal(
 		}
 		path = localPath
 	} else if !errors.Is(err, os.ErrNotExist) {
+		log.Err("TieredStorage::openFileInternal : %s local stat failed [%v]", name, err)
 		return err
 	} else if _, err := os.Lstat(cachePath); err == nil {
 		path, cached = cachePath, true
 	} else if !errors.Is(err, os.ErrNotExist) {
+		log.Err("TieredStorage::openFileInternal : %s cache stat failed [%v]", name, err)
 		return err
 	} else {
 		if err := c.downloadToCache(name); err != nil {
-			log.Err("TieredStorage::openFileInternal : %s download failed [%v]", name, err)
+			if !errors.Is(err, os.ErrNotExist) {
+				log.Err("TieredStorage::openFileInternal : %s download failed [%v]", name, err)
+			}
 			return err
 		}
 		path, cached = cachePath, true
@@ -855,6 +863,7 @@ func (c *TieredStorage) promote(name string) error {
 	if _, err := os.Lstat(cachePath); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
+		log.Err("TieredStorage::promote : %s cache stat failed [%v]", name, err)
 		return err
 	}
 	if _, err := os.Lstat(localPath); err == nil {
@@ -865,9 +874,11 @@ func (c *TieredStorage) promote(name string) error {
 		}
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
+		log.Err("TieredStorage::promote : %s local stat failed [%v]", name, err)
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(localPath), dirPerm); err != nil {
+		log.Err("TieredStorage::promote : %s parent creation failed [%v]", name, err)
 		return err
 	}
 	if err := os.Rename(cachePath, localPath); err != nil {
@@ -919,11 +930,15 @@ func (c *TieredStorage) CreateFile(
 	defer flock.Unlock()
 	// create
 	if err := c.createEmptyLocal(options.Name); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			log.Err("TieredStorage::CreateFile : %s create failed [%v]", options.Name, err)
+		}
 		return nil, err
 	}
 	localPath := c.localPath(options.Name)
 	handle, err := c.openHandle(options.Name, localPath, os.O_RDWR, false, flock)
 	if err != nil {
+		log.Err("TieredStorage::CreateFile : %s open failed [%v]", options.Name, err)
 		return nil, err
 	}
 	handle.SetDirty(c.fileLocks)
@@ -1000,11 +1015,11 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 	if info, err := os.Lstat(localPath); err == nil {
 		log.Trace("TieredStorage::OpenFile : %s in local", options.Name)
 		if exclusive {
-			log.Err("TieredStorage::OpenFile : %s already exists (local)", options.Name)
+			log.Trace("TieredStorage::OpenFile : %s already exists (local)", options.Name)
 			return nil, syscall.EEXIST
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			log.Err("TieredStorage::OpenFile : %s is a symlink", options.Name)
+			log.Trace("TieredStorage::OpenFile : %s is a symlink", options.Name)
 			return nil, syscall.ELOOP
 		}
 		path = localPath
@@ -1015,13 +1030,12 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 	} else if info, err := os.Lstat(cachePath); err == nil {
 		log.Trace("TieredStorage::OpenFile : %s in cache", options.Name)
 		if exclusive {
-			log.Err("TieredStorage::OpenFile : %s already exists (cache)", options.Name)
+			log.Trace("TieredStorage::OpenFile : %s already exists (cache)", options.Name)
 			return nil, syscall.EEXIST
 		}
 		path, cached = cachePath, true
 		if truncate {
 			if err := c.promote(options.Name); err != nil {
-				log.Err("TieredStorage::OpenFile : %s promote failed [%v]", options.Name, err)
 				return nil, err
 			}
 			path, cached = localPath, false
@@ -1035,7 +1049,7 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 		_, err := c.NextComponent().GetAttr(internal.GetAttrOptions{Name: options.Name})
 		switch {
 		case err == nil && exclusive:
-			log.Err("TieredStorage::OpenFile : %s already exists (cloud)", options.Name)
+			log.Trace("TieredStorage::OpenFile : %s already exists (cloud)", options.Name)
 			return nil, syscall.EEXIST
 		case errors.Is(err, os.ErrNotExist):
 			log.Trace("TieredStorage::OpenFile : %s does not exist", options.Name)
@@ -1081,7 +1095,9 @@ func (c *TieredStorage) OpenFile(options internal.OpenFileOptions) (*handlemap.H
 			}
 			// offline: fail now rather than on first access
 			if err := c.downloadToCache(options.Name); err != nil {
-				log.Err("TieredStorage::OpenFile : %s download failed [%v]", options.Name, err)
+				if !errors.Is(err, os.ErrNotExist) {
+					log.Err("TieredStorage::OpenFile : %s download failed [%v]", options.Name, err)
+				}
 				return nil, err
 			}
 			path, cached = cachePath, true
@@ -1128,7 +1144,6 @@ func (c *TieredStorage) downloadToCache(name string) error {
 		err = closeErr
 	}
 	if err != nil {
-		log.Err("TieredStorage::downloadToCache : %s download failed [%v]", name, err)
 		_ = os.Remove(cachePath)
 		return err
 	}
@@ -1166,6 +1181,9 @@ func (c *TieredStorage) ReadInBuffer(options *internal.ReadInBufferOptions) (int
 	if n < len(options.Data) && err == io.EOF {
 		return n, nil
 	}
+	if err != nil {
+		log.Err("TieredStorage::ReadInBuffer : %s read failed [%v]", options.Handle.Path, err)
+	}
 	return n, err
 }
 
@@ -1175,6 +1193,7 @@ func (c *TieredStorage) WriteFile(options *internal.WriteFileOptions) (int, erro
 	}
 	f := options.Handle.GetFileObject()
 	if f == nil {
+		log.Err("TieredStorage::WriteFile : %s no file object in handle", options.Handle.Path)
 		return 0, syscall.EBADF
 	}
 	if c.onCacheCopy(options.Handle) {
@@ -1266,6 +1285,9 @@ func (c *TieredStorage) ReleaseFile(options internal.ReleaseFileOptions) error {
 	var closeErr error
 	if f := options.Handle.GetFileObject(); f != nil {
 		closeErr = f.Close()
+		if closeErr != nil {
+			log.Err("TieredStorage::ReleaseFile : %s close error [%v]", name, closeErr)
+		}
 	}
 
 	// if file has not been read or written through this handle, there is nothing to close.
@@ -1526,6 +1548,7 @@ func (c *TieredStorage) CreateLink(options internal.CreateLinkOptions) error {
 	}
 	localPath := c.localPath(options.Name)
 	if err := os.MkdirAll(filepath.Dir(localPath), dirPerm); err != nil {
+		log.Err("TieredStorage::CreateLink : %s parent creation failed [%v]", options.Name, err)
 		return err
 	}
 	if err := os.Symlink(options.Target, localPath); err != nil {
@@ -1538,7 +1561,11 @@ func (c *TieredStorage) CreateLink(options internal.CreateLinkOptions) error {
 
 // ReadLink reads a local symlink.
 func (c *TieredStorage) ReadLink(options internal.ReadLinkOptions) (string, error) {
-	return os.Readlink(c.localPath(options.Name))
+	target, err := os.Readlink(c.localPath(options.Name))
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.EINVAL) {
+		log.Err("TieredStorage::ReadLink : %s read failed [%v]", options.Name, err)
+	}
+	return target, err
 }
 
 // GetAttr answers from local/ when the file is local-owned, without a cloud
@@ -1552,6 +1579,7 @@ func (c *TieredStorage) GetAttr(options internal.GetAttrOptions) (*internal.ObjA
 		return c.localAttr(options.Name, info), nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
+		log.Err("TieredStorage::GetAttr : %s local stat failed [%v]", options.Name, err)
 		return nil, err
 	}
 
@@ -1613,6 +1641,7 @@ func (c *TieredStorage) TruncateFile(options internal.TruncateFileOptions) error
 	}
 	file := options.Handle.GetFileObject()
 	if file == nil {
+		log.Err("TieredStorage::TruncateFile : %s no file object in handle", options.Handle.Path)
 		return syscall.EBADF
 	}
 	if err := c.promoteHandle(options.Handle); err != nil {
@@ -1620,9 +1649,11 @@ func (c *TieredStorage) TruncateFile(options internal.TruncateFileOptions) error
 	}
 	info, err := file.Stat()
 	if err != nil {
+		log.Err("TieredStorage::TruncateFile : %s stat failed [%v]", options.Handle.Path, err)
 		return err
 	}
 	if err := file.Truncate(options.NewSize); err != nil {
+		log.Err("TieredStorage::TruncateFile : %s truncate failed [%v]", options.Handle.Path, err)
 		return err
 	}
 
@@ -1653,6 +1684,7 @@ func (c *TieredStorage) StatFs() (*common.Statfs_t, bool, error) {
 	// return complete statistics from the host filesystem backing tiered storage
 	avail, free, total, err := common.GetAvailFreeTotal(c.tieredRoot)
 	if err != nil {
+		log.Err("TieredStorage::StatFs : %s stat failed [%v]", c.tieredRoot, err)
 		return nil, true, err
 	}
 	const blockSize = 4096

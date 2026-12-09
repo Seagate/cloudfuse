@@ -206,6 +206,7 @@ func (q *lruQueue) evict(name string) {
 		q.Dequeue(name)
 		return
 	} else if err != nil {
+		log.Debug("lruQueue::evict : %s stat failed [%v]", name, err)
 		return
 	}
 
