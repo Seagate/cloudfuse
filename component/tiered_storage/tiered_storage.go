@@ -1530,8 +1530,22 @@ func (c *TieredStorage) RenameFile(options internal.RenameFileOptions) error {
 }
 
 func (c *TieredStorage) SyncDir(options internal.SyncDirOptions) error {
-	// directory durability is already guaranteed by the local filesystem
-	// passing this down to the attribute cache will only weaken availability
+	// pass to the local filesystem only
+	localPath := c.localPath(options.Name)
+	dir, err := os.Open(localPath)
+	if err != nil {
+		// no-op if cloud-only
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		log.Err("TieredStorage::SyncDir : %s open failed [%v]", options.Name, err)
+		return err
+	}
+	defer dir.Close()
+	if err := dir.Sync(); err != nil {
+		log.Err("TieredStorage::SyncDir : %s sync failed [%v]", options.Name, err)
+		return err
+	}
 	return nil
 }
 

@@ -1979,6 +1979,27 @@ func (suite *tieredStorageTestSuite) TestCreateAndDeleteLocalDirectory() {
 	suite.assert.ErrorIs(err, syscall.ENOENT)
 }
 
+func (suite *tieredStorageTestSuite) TestSyncDir() {
+	defer suite.cleanupTest()
+
+	const path = "directory"
+	suite.Require().NoError(
+		suite.tieredStorage.CreateDir(internal.CreateDirOptions{Name: path, Mode: 0755}),
+	)
+	if runtime.GOOS != "windows" {
+		suite.Require().NoError(suite.tieredStorage.SyncDir(internal.SyncDirOptions{Name: path}))
+	}
+
+	const cloudOnlyPath = "cloud-only"
+	suite.Require().NoError(
+		suite.loopback.CreateDir(internal.CreateDirOptions{Name: cloudOnlyPath, Mode: 0755}),
+	)
+	suite.assert.NoDirExists(suite.localFile(cloudOnlyPath))
+	suite.Require().NoError(
+		suite.tieredStorage.SyncDir(internal.SyncDirOptions{Name: cloudOnlyPath}),
+	)
+}
+
 func (suite *tieredStorageTestSuite) TestCreateDirUnderCloudOnlyParent() {
 	defer suite.cleanupTest()
 
