@@ -93,7 +93,7 @@ To lower the risk of messy failures, the cloud connection is verified, and then 
 
 ### Configuration
 
-Examples and options are documented in [README.md](../../README.md#tiered-storage-beta) and `setup/baseConfig.yaml`.
+Examples and options are documented in [README.md](README.md) and [baseConfig.yaml](../../setup/baseConfig.yaml).
 
 ### Deferred work
 
