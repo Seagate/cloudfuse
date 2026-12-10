@@ -51,6 +51,7 @@ func (suite *libfuseTestSuite) TestDefault() {
 	suite.assert.Equal(uint32(120), suite.libfuse.entryExpiration)
 	suite.assert.Equal(uint32(120), suite.libfuse.attributeExpiration)
 	suite.assert.Equal(uint32(120), suite.libfuse.negativeTimeout)
+	suite.assert.Equal(uint32(128), suite.libfuse.maxFuseThreads)
 	suite.assert.Equal(uint64(1024*1024*1024), suite.libfuse.displayCapacityMb)
 	suite.assert.False(suite.libfuse.disableWritebackCache)
 	suite.assert.True(suite.libfuse.ignoreOpenFlags)
@@ -60,7 +61,7 @@ func (suite *libfuseTestSuite) TestDefault() {
 func (suite *libfuseTestSuite) TestConfig() {
 	defer suite.cleanupTest()
 	suite.cleanupTest() // clean up the default libfuse generated
-	config := "allow-other: true\nread-only: true\nlibfuse:\n  attribute-expiration-sec: 60\n  entry-expiration-sec: 60\n  negative-entry-expiration-sec: 60\n  fuse-trace: true\n  disable-writeback-cache: true\n  ignore-open-flags: false\n  network-share: true\n  display-capacity-mb: 262144\n"
+	config := "allow-other: true\nread-only: true\nlibfuse:\n  attribute-expiration-sec: 60\n  entry-expiration-sec: 60\n  negative-entry-expiration-sec: 60\n  fuse-trace: true\n  disable-writeback-cache: true\n  ignore-open-flags: false\n  network-share: true\n  display-capacity-mb: 262144\n  max-fuse-threads: 256\n"
 	suite.setupTestHelper(
 		config,
 	) // setup a new libfuse with a custom config (clean up will occur after the test as usual)
@@ -80,6 +81,7 @@ func (suite *libfuseTestSuite) TestConfig() {
 	suite.assert.Equal(uint32(60), suite.libfuse.entryExpiration)
 	suite.assert.Equal(uint32(60), suite.libfuse.attributeExpiration)
 	suite.assert.Equal(uint32(60), suite.libfuse.negativeTimeout)
+	suite.assert.Equal(uint32(256), suite.libfuse.maxFuseThreads)
 	suite.assert.Equal(uint64(262144), suite.libfuse.displayCapacityMb)
 	suite.assert.False(suite.libfuse.directIO)
 }
@@ -139,7 +141,7 @@ func (suite *libfuseTestSuite) TestConfigDirectIO() {
 func (suite *libfuseTestSuite) TestConfigZero() {
 	defer suite.cleanupTest()
 	suite.cleanupTest() // clean up the default libfuse generated
-	config := "read-only: true\nlibfuse:\n  attribute-expiration-sec: 0\n  entry-expiration-sec: 0\n  negative-entry-expiration-sec: 0\n  fuse-trace: true\n  direct-io: false\n  display-capacity-mb: 0\n"
+	config := "read-only: true\nlibfuse:\n  attribute-expiration-sec: 0\n  entry-expiration-sec: 0\n  negative-entry-expiration-sec: 0\n  fuse-trace: true\n  direct-io: false\n  display-capacity-mb: 0\n  max-fuse-threads: 0\n"
 	suite.setupTestHelper(
 		config,
 	) // setup a new libfuse with a custom config (clean up will occur after the test as usual)
@@ -157,6 +159,7 @@ func (suite *libfuseTestSuite) TestConfigZero() {
 	suite.assert.Equal(uint32(0), suite.libfuse.entryExpiration)
 	suite.assert.Equal(uint32(0), suite.libfuse.attributeExpiration)
 	suite.assert.Equal(uint32(0), suite.libfuse.negativeTimeout)
+	suite.assert.Equal(uint32(0), suite.libfuse.maxFuseThreads)
 	suite.assert.Equal(uint64(1024*1024*1024), suite.libfuse.displayCapacityMb)
 	suite.assert.False(suite.libfuse.directIO)
 }
