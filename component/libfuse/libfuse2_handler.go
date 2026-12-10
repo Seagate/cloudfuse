@@ -184,19 +184,20 @@ func (lf *Libfuse) initFuse() error {
 		if lf.ownerGID != 0 {
 			gid = int64(lf.ownerGID)
 		}
-		options = fmt.Sprintf("uid=%d,gid=%d,entry_timeout=%d,attr_timeout=%d,negative_timeout=%d",
-			uid,
-			gid,
-			lf.entryExpiration,
-			lf.attributeExpiration,
-			lf.negativeTimeout)
-
-		// Using SSDL file security option: https://github.com/rclone/rclone/issues/4717
 		windowsSDDL := windowsDefaultSDDL
 		if lf.windowsSDDL != "" {
 			windowsSDDL = lf.windowsSDDL
 		}
-		options += ",FileSecurity=" + windowsSDDL
+		options = fmt.Sprintf(
+			"uid=%d,gid=%d,entry_timeout=%d,attr_timeout=%d,negative_timeout=%d,FileSecurity=%s,ThreadCount=%d",
+			uid,
+			gid,
+			lf.entryExpiration,
+			lf.attributeExpiration,
+			lf.negativeTimeout,
+			windowsSDDL,
+			lf.maxFuseThreads,
+		)
 	}
 
 	fuse_options := createFuseOptions(
