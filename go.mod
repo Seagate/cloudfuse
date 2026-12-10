@@ -20,6 +20,7 @@ require (
 	github.com/gdamore/tcell/v2 v2.13.10
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/montanaflynn/stats v0.15.0
+	github.com/nearora-msft/dist-cache-client-go v0.1.1-0.20261009101416-5c6cc71245fd
 	github.com/netresearch/go-cron v0.19.0
 	github.com/petermattis/goid v0.0.0-20260819104326-d9896a8858b2
 	github.com/prometheus/procfs v0.23.0
@@ -40,6 +41,7 @@ require (
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/time v0.16.0
+	google.golang.org/protobuf v1.36.11
 	gopkg.in/ini.v1 v1.68.0
 )
 

@@ -87,6 +87,10 @@ type AzStorageConfig struct {
 	// Rate limiting
 	capMbpsRead int64
 	capIOps     int64
+
+	// Skip proactive authentication-validation REST calls during mount.
+	// Does not disable authentication for later Storage operations.
+	skipMountValidation bool
 }
 
 type AzStorageConnection struct {
@@ -136,7 +140,7 @@ type AzConnection interface {
 		length int64,
 		data []byte,
 		etag *string,
-	) error
+	) (int, error)
 
 	WriteFromFile(ctx context.Context, name string, metadata map[string]*string, fi *os.File) error
 	WriteFromBuffer(

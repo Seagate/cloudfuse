@@ -271,6 +271,44 @@ func (suite *lruPolicyTestSuite) TestDeleteItemSkipsSyncPending() {
 	suite.assert.True(found, "cache entry should be restored when sync is pending")
 }
 
+// Eviction must not wait for a busy file lock (e.g. held by an upload in progress). The busy file is
+// retried later, and other expired files are still evicted in the meantime.
+func (suite *lruPolicyTestSuite) TestEvictionRetriesBusyFile() {
+	defer suite.cleanupTest()
+
+	exists := func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}
+	busy := filepath.Join(cache_path, "busy")
+	suite.Require().NoError(os.WriteFile(busy, []byte("content"), 0600))
+
+	flock := suite.policy.fileLocks.Get("busy")
+	flock.Lock()
+	suite.False(suite.policy.deleteItem(busy), "deleteItem must not wait for a busy file lock")
+
+	// expire the busy file
+	suite.policy.CacheValid(busy)
+	suite.Eventually(func() bool {
+		return !suite.policy.IsCached(busy)
+	}, 5*time.Second, 10*time.Millisecond)
+
+	// eviction keeps working while the lock is busy
+	free := filepath.Join(cache_path, "free")
+	suite.Require().NoError(os.WriteFile(free, []byte("content"), 0600))
+	suite.policy.CacheValid(free)
+	suite.Eventually(func() bool {
+		return !exists(free)
+	}, 5*time.Second, 10*time.Millisecond)
+	suite.True(exists(busy), "a file whose lock is busy must not be deleted")
+
+	// once the lock is free, the busy file is deleted by a retry
+	flock.Unlock()
+	suite.Eventually(func() bool {
+		return !exists(busy)
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 func (suite *lruPolicyTestSuite) TestIsCached() {
 	defer suite.cleanupTest()
 	suite.policy.CacheValid("temp")
@@ -677,6 +715,54 @@ func (suite *lruPolicyTestSuite) TestEvictionRespectsPendingOps() {
 		suite.policy.IsCached(fileNames[3]),
 		"file4 should NOT be evicted (in pendingOps)",
 	)
+}
+
+// When an expiry pass stops at max-eviction, the files it leaves behind must stay correctly linked,
+// including after one of them is used again or purged.
+func (suite *lruPolicyTestSuite) TestPartialEvictionKeepsListLinked() {
+	defer suite.cleanupTest()
+	suite.cleanupTest()
+
+	suite.setupTestHelper(cachePolicyConfig{
+		tmpPath:       cache_path,
+		maxEviction:   2,
+		highThreshold: defaultMaxThreshold,
+		lowThreshold:  defaultMinThreshold,
+		fileLocks:     &common.LockMap{},
+		pendingOps:    &sync.Map{},
+	})
+	p := suite.policy
+	path := func(name string) string { return filepath.Join(cache_path, name) }
+
+	for _, name := range []string{"a", "b", "c", "d"} {
+		p.CacheValid(path(name))
+	}
+	// Expire all four files, then evict only the two newest because max-eviction is 2.
+	p.updateMarker()
+	p.updateMarker()
+	p.deleteExpiredNodes()
+	suite.Equal([]string{"__", "##", path("b"), path("a")}, suite.listNodes())
+
+	p.cacheValidate(path("b"), false)
+	suite.Equal([]string{path("b"), "__", "##", path("a")}, suite.listNodes())
+
+	p.removeNode(path("a"))
+	suite.Equal([]string{path("b"), "__", "##"}, suite.listNodes())
+}
+
+// listNodes returns the names in the LRU list, failing on a loop or a broken back link.
+func (suite *lruPolicyTestSuite) listNodes() []string {
+	var names []string
+	var prev *lruNode
+	seen := make(map[*lruNode]bool)
+	for node := suite.policy.head; node != nil; node = node.next {
+		suite.Require().False(seen[node], "LRU list loops back to %s", node.name)
+		suite.Require().Same(prev, node.prev, "wrong back link at %s", node.name)
+		seen[node] = true
+		names = append(names, node.name)
+		prev = node
+	}
+	return names
 }
 
 func TestLRUPolicyTestSuite(t *testing.T) {

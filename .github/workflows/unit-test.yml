@@ -208,6 +208,13 @@ jobs:
             go test -v -timeout=1h ./... --tags=unittest,azurite,fuse3
           fi
 
+      # Mount cloudfuse over loopbackfs with direct_io and a zero file-cache timeout, then run a
+      # concurrent close, fsync and rename workload. Fails if the mount stops making progress or a
+      # file operation fails. Uses the binary built above (fuse2 or fuse3 to match the job).
+      - name: Run file cache loopback mount E2E
+        timeout-minutes: 5
+        run: go test -v -timeout=4m ./test/loopback_e2e -args -cloudfuse="${GITHUB_WORKSPACE}/cloudfuse"
+
   test:
     name: Build and Test on Windows
     environment: testing

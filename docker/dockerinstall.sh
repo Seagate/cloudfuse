@@ -28,8 +28,8 @@ sudo chown root:docker /var/run/docker.sock
 sudo chown "$USER":"$USER" /home/"$USER"/.docker -R
 sudo chmod g+rwx "$HOME/.docker" -R
 
-# Delete old blobfuse2 image
-docker rmi `docker images | grep blobfuse | cut -d " " -f1`
+# Delete old cloudfuse image
+docker rmi `docker images | grep cloudfuse | cut -d " " -f1`
 
 # Remove existing images
 docker system prune -f

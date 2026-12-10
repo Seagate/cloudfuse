@@ -2666,7 +2666,9 @@ func (s *s3StorageTestSuite) TestRenameFileSymlink() {
 	s.assert.NoError(err)
 	s.assert.True(dstAttr.IsSymlink())
 
-	result, err := s.s3Storage.ReadLink(internal.ReadLinkOptions{Name: dst})
+	result, err := s.s3Storage.ReadLink(
+		internal.ReadLinkOptions{Name: dst, Size: int64(len(target))},
+	)
 	s.assert.NoError(err)
 	s.assert.Equal(target, result)
 }
@@ -2697,7 +2699,9 @@ func (s *s3StorageTestSuite) TestCreateLink() {
 	s.assert.Equal("true", *attr.Metadata[symlinkKey])
 
 	//download and make sure the data is correct
-	result, err := s.s3Storage.ReadLink(internal.ReadLinkOptions{Name: name})
+	result, err := s.s3Storage.ReadLink(
+		internal.ReadLinkOptions{Name: name, Size: int64(len(target))},
+	)
 	s.assert.NoError(err)
 	s.assert.Equal(target, result)
 }
@@ -2741,7 +2745,9 @@ func (s *s3StorageTestSuite) TestReadLink() {
 	err = s.s3Storage.CreateLink(internal.CreateLinkOptions{Name: name, Target: target})
 	s.assert.NoError(err)
 
-	read, err := s.s3Storage.ReadLink(internal.ReadLinkOptions{Name: name})
+	read, err := s.s3Storage.ReadLink(
+		internal.ReadLinkOptions{Name: name, Size: int64(len(target))},
+	)
 	s.assert.NoError(err)
 	s.assert.Equal(target, read)
 }
@@ -2757,9 +2763,95 @@ func (s *s3StorageTestSuite) TestReadLinkError() {
 	// Setup
 	name := generateFileName()
 
-	_, err := s.s3Storage.ReadLink(internal.ReadLinkOptions{Name: name})
+	_, err := s.s3Storage.ReadLink(internal.ReadLinkOptions{Name: name, Size: 10})
 	s.assert.Error(err)
 	s.assert.EqualValues(syscall.ENOENT, err)
+}
+
+func (s *s3StorageTestSuite) TestReadLinkZeroSize() {
+	defer s.cleanupTest()
+	// enable symlinks in config
+	config := generateConfigYaml(
+		storageTestConfigurationParameters,
+	) + "attr_cache:\n  enable-symlinks: true\n"
+	s.setupTestHelper(config, s.bucket, true)
+	name := generateFileName()
+	err := s.s3Storage.CreateLink(internal.CreateLinkOptions{Name: name, Target: "target"})
+	s.assert.NoError(err)
+
+	// A size of 0 means an empty target, so nothing is downloaded
+	read, err := s.s3Storage.ReadLink(internal.ReadLinkOptions{Name: name, Size: 0})
+	s.assert.NoError(err)
+	s.assert.Empty(read)
+}
+
+func (s *s3StorageTestSuite) TestReadLinkCapsDownload() {
+	defer s.cleanupTest()
+	// enable symlinks in config
+	config := generateConfigYaml(
+		storageTestConfigurationParameters,
+	) + "attr_cache:\n  enable-symlinks: true\n"
+	s.setupTestHelper(config, s.bucket, true)
+	name := generateFileName()
+	target := strings.Repeat("a", common.MaxSymlinkTargetLen+100)
+	err := s.s3Storage.CreateLink(internal.CreateLinkOptions{Name: name, Target: target})
+	s.assert.NoError(err)
+
+	// Never download more than the longest target the kernel accepts
+	read, err := s.s3Storage.ReadLink(
+		internal.ReadLinkOptions{Name: name, Size: int64(len(target))},
+	)
+	s.assert.NoError(err)
+	s.assert.Len(read, common.MaxSymlinkTargetLen)
+}
+
+func (s *s3StorageTestSuite) TestReadInBufferShortObject() {
+	defer s.cleanupTest()
+	// Setup
+	name := generateFileName()
+	h, err := s.s3Storage.CreateFile(internal.CreateFileOptions{Name: name})
+	s.assert.NoError(err)
+	data := []byte("short data")
+	_, err = s.s3Storage.WriteFile(&internal.WriteFileOptions{Handle: h, Offset: 0, Data: data})
+	s.assert.NoError(err)
+
+	// The handle claims the object is larger than it is, e.g. after it was truncated elsewhere
+	h.Size = int64(len(data)) + 100
+	output := make([]byte, len(data)+50)
+	for i := range output {
+		output[i] = 'x'
+	}
+	n, err := s.s3Storage.ReadInBuffer(
+		&internal.ReadInBufferOptions{Handle: h, Offset: 0, Data: output},
+	)
+	s.assert.NoError(err)
+	s.assert.Equal(len(data), n)
+	s.assert.Equal(data, output[:n])
+}
+
+func (s *s3StorageTestSuite) TestReadInBufferNoHandle() {
+	defer s.cleanupTest()
+	// Setup
+	name := generateFileName()
+	h, err := s.s3Storage.CreateFile(internal.CreateFileOptions{Name: name})
+	s.assert.NoError(err)
+	data := []byte("test data")
+	_, err = s.s3Storage.WriteFile(&internal.WriteFileOptions{Handle: h, Offset: 0, Data: data})
+	s.assert.NoError(err)
+
+	// Callers such as xload pass a path and size instead of a handle
+	output := make([]byte, len(data))
+	n, err := s.s3Storage.ReadInBuffer(&internal.ReadInBufferOptions{
+		Path: name,
+		Size: int64(len(data)),
+		Data: output,
+	})
+	s.assert.NoError(err)
+	s.assert.Equal(len(data), n)
+	s.assert.Equal(data, output)
+
+	_, err = s.s3Storage.ReadInBuffer(&internal.ReadInBufferOptions{Size: 1, Data: output})
+	s.assert.Error(err)
 }
 
 func (s *s3StorageTestSuite) TestReadLinkDisabled() {
@@ -3254,7 +3346,7 @@ func (s *s3StorageTestSuite) TestFlushFileUpdateChunkedFile() {
 	updatedBlock := make([]byte, 2*MB)
 	_, _ = rand.Read(updatedBlock)
 	h.CacheObj.BlockOffsetList.BlockList[1].Data = make([]byte, blockSizeBytes)
-	err = s.s3Storage.Storage.ReadInBuffer(
+	_, err = s.s3Storage.Storage.ReadInBuffer(
 		context.Background(),
 		name,
 		int64(blockSizeBytes),
@@ -3312,7 +3404,7 @@ func (s *s3StorageTestSuite) TestFlushFileTruncateUpdateChunkedFile() {
 	// truncate block
 	h.CacheObj.BlockOffsetList.BlockList[1].Data = make([]byte, blockSizeBytes/2)
 	h.CacheObj.BlockOffsetList.BlockList[1].EndIndex = int64(blockSizeBytes + blockSizeBytes/2)
-	err = s.s3Storage.Storage.ReadInBuffer(
+	_, err = s.s3Storage.Storage.ReadInBuffer(
 		context.Background(),
 		name,
 		int64(blockSizeBytes),
@@ -3333,7 +3425,8 @@ func (s *s3StorageTestSuite) TestFlushFileTruncateUpdateChunkedFile() {
 		&internal.ReadInBufferOptions{Handle: h, Offset: 0, Data: output},
 	)
 	s.assert.NoError(err)
-	s.assert.Equal(16*MB, length)
+	// The handle claims 16MB, but only the 7.5MB actually in the object is reported
+	s.assert.Equal(15*MB/2, length)
 	s.assert.NotEqual(data, output)
 	s.assert.Equal(data[:7.5*MB], output[:7.5*MB])
 }

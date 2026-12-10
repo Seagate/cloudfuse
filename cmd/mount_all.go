@@ -61,7 +61,7 @@ var mountAllOpts containerListingOptions
 var mountAllCmd = &cobra.Command{
 	Use:        "all <mount path>",
 	Short:      "Mounts all containers for a given cloud account as a filesystem",
-	Long:       "Mounts all containers/buckets for a given cloud account.\nCreates a subdirectory for each container under the specified mount path.\nSupports both Azure Storage containers and S3 buckets.",
+	Long:       "Mounts all containers/buckets for a given cloud account.\nCreates a subdirectory for each container under the specified mount path.\nSupports both Azure Storage containers and S3 buckets.\n`mount all` isn't supported with distributed cache; mount each container separately.",
 	SuggestFor: []string{"mnta", "mout"},
 	Args:       cobra.ExactArgs(1),
 	Example: `  # Mount all containers with a config file
@@ -118,6 +118,13 @@ func processCommand(out io.Writer, errOut io.Writer) error {
 	err := config.Unmarshal(&options)
 	if err != nil {
 		return fmt.Errorf("failed to unmarshal config [%s]", err.Error())
+	}
+
+	if common.ComponentInPipeline(options.Components, "distributed_cache") ||
+		options.DistributedCache.isConfigured() {
+		return fmt.Errorf(
+			"mount all isn't supported with distributed cache; mount each container separately",
+		)
 	}
 
 	if !config.IsSet("logging.file-path") {

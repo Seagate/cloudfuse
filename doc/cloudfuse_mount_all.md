@@ -7,6 +7,7 @@ Mounts all containers for a given cloud account as a filesystem
 Mounts all containers/buckets for a given cloud account.
 Creates a subdirectory for each container under the specified mount path.
 Supports both Azure Storage containers and S3 buckets.
+`mount all` isn't supported with distributed cache; mount each container separately.
 
 ```
 cloudfuse mount all <mount path> [flags]
@@ -36,7 +37,7 @@ cloudfuse mount all <mount path> [flags]
 ```
       --cleanup-on-start          Clear cache directory on startup if not empty for file_cache, block_cache, xload components.
   -c, --config-file string        Configures the path for the file where the account credentials are provided. Default is config.yaml in current directory.
-      --disable-kernel-cache      Disable kerneel cache, but keep blobfuse cache. Default value false.
+      --disable-kernel-cache      Disable the kernel cache while retaining Cloudfuse caches. Required when objects can be modified outside Cloudfuse; use attr_cache.timeout-sec to configure attribute freshness.
       --disable-version-check     To disable version check that is performed automatically
   -f, --foreground                Mount the system in foreground mode. Default value false.
       --lazy-write                Async write to storage container after file handle is closed.
