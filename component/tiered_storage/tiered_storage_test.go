@@ -454,6 +454,67 @@ func (suite *tieredStorageTestSuite) TestCreateFile() {
 	suite.assert.NoFileExists(filepath.Join(suite.fake_storage_path, path))
 }
 
+func (suite *tieredStorageTestSuite) TestCreateFileRejectsExisting() {
+	defer suite.cleanupTest()
+
+	localHandle, err := suite.tieredStorage.CreateFile(
+		internal.CreateFileOptions{Name: "local", Mode: 0644},
+	)
+	suite.Require().NoError(err)
+	suite.Require().NoError(
+		suite.tieredStorage.ReleaseFile(internal.ReleaseFileOptions{Handle: localHandle}),
+	)
+	suite.Require().NoError(os.WriteFile(suite.cacheFile("cached"), nil, 0600))
+	handle, err := suite.loopback.CreateFile(internal.CreateFileOptions{Name: "cloud", Mode: 0644})
+	suite.Require().NoError(err)
+	suite.Require().NoError(suite.loopback.ReleaseFile(internal.ReleaseFileOptions{Handle: handle}))
+
+	for _, name := range []string{"local", "cached", "cloud"} {
+		handle, err := suite.tieredStorage.CreateFile(internal.CreateFileOptions{Name: name})
+		suite.assert.ErrorIs(err, syscall.EEXIST)
+		suite.assert.Nil(handle)
+	}
+	suite.assert.NoFileExists(suite.localFile("cached"))
+	suite.assert.NoFileExists(suite.localFile("cloud"))
+}
+
+func (suite *tieredStorageTestSuite) TestCreateFileCloudBestEffort() {
+	suite.cleanupTest()
+	suite.useMock = true
+	configuration := fmt.Sprintf(
+		"tiered_storage:\n  path: %s\n  max-size-mb: 1.0\n  offload-io: true\n\nloopbackfs:\n  path: %s",
+		suite.tier_path,
+		suite.fake_storage_path,
+	)
+	suite.setupTestHelper(configuration)
+	defer suite.cleanupTest()
+
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{name: "not-found", err: os.ErrNotExist},
+		{name: "cloud-unavailable", err: errors.New("cloud unavailable")},
+	}
+
+	for _, test := range tests {
+		suite.T().Run(test.name, func(t *testing.T) {
+			suite.mock.EXPECT().
+				GetAttr(internal.GetAttrOptions{Name: test.name}).
+				Return(nil, test.err)
+
+			handle, err := suite.tieredStorage.CreateFile(
+				internal.CreateFileOptions{Name: test.name},
+			)
+			suite.Require().NoError(err)
+			suite.Assert().FileExists(suite.localFile(test.name))
+			suite.Require().NoError(
+				suite.tieredStorage.ReleaseFile(internal.ReleaseFileOptions{Handle: handle}),
+			)
+		})
+	}
+}
+
 // Testing Release File
 func (suite *tieredStorageTestSuite) TestReleaseDeletesCachedCopy() {
 	defer suite.cleanupTest()
@@ -1399,17 +1460,6 @@ func (suite *tieredStorageTestSuite) TestOpenFileExclusiveRejectsExistingCloudOb
 	_, err = suite.tieredStorage.OpenFile(internal.OpenFileOptions{
 		Name: path, Flags: os.O_CREATE | os.O_EXCL | os.O_RDWR, Mode: 0644,
 	})
-	suite.assert.ErrorIs(err, syscall.EEXIST)
-}
-
-func (suite *tieredStorageTestSuite) TestCreateFileRejectsExistingLocalObject() {
-	defer suite.cleanupTest()
-
-	const path = "existing-local"
-	_, err := suite.tieredStorage.CreateFile(internal.CreateFileOptions{Name: path, Mode: 0644})
-	suite.Require().NoError(err)
-
-	_, err = suite.tieredStorage.CreateFile(internal.CreateFileOptions{Name: path, Mode: 0644})
 	suite.assert.ErrorIs(err, syscall.EEXIST)
 }
 
