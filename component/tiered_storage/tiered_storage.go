@@ -928,6 +928,20 @@ func (c *TieredStorage) CreateFile(
 	flock := c.fileLocks.Get(options.Name)
 	flock.Lock()
 	defer flock.Unlock()
+	// local
+	localPath := c.localPath(options.Name)
+	if _, err := os.Lstat(localPath); err == nil {
+		return nil, syscall.EEXIST
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	} else if _, err := os.Lstat(c.cachePath(options.Name)); err == nil {
+		return nil, syscall.EEXIST
+	}
+	// cloud (ignore errors)
+	if _, err := c.NextComponent().
+		GetAttr(internal.GetAttrOptions{Name: options.Name}); err == nil {
+		return nil, syscall.EEXIST
+	}
 	// create
 	if err := c.createEmptyLocal(options.Name); err != nil {
 		if !errors.Is(err, os.ErrExist) {
@@ -935,7 +949,6 @@ func (c *TieredStorage) CreateFile(
 		}
 		return nil, err
 	}
-	localPath := c.localPath(options.Name)
 	handle, err := c.openHandle(options.Name, localPath, os.O_RDWR, false, flock)
 	if err != nil {
 		log.Err("TieredStorage::CreateFile : %s open failed [%v]", options.Name, err)
