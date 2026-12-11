@@ -498,7 +498,7 @@ func (suite *tieredStorageTestSuite) TestCreateFileCloudBestEffort() {
 	}
 
 	for _, test := range tests {
-		suite.T().Run(test.name, func(t *testing.T) {
+		suite.Run(test.name, func() {
 			suite.mock.EXPECT().
 				GetAttr(internal.GetAttrOptions{Name: test.name}).
 				Return(nil, test.err)
@@ -507,7 +507,7 @@ func (suite *tieredStorageTestSuite) TestCreateFileCloudBestEffort() {
 				internal.CreateFileOptions{Name: test.name},
 			)
 			suite.Require().NoError(err)
-			suite.Assert().FileExists(suite.localFile(test.name))
+			suite.FileExists(suite.localFile(test.name))
 			suite.Require().NoError(
 				suite.tieredStorage.ReleaseFile(internal.ReleaseFileOptions{Handle: handle}),
 			)
