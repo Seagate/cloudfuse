@@ -388,7 +388,7 @@ func (c *TieredStorage) DeleteDir(options internal.DeleteDirOptions) error {
 		return err
 	}
 	// cloud
-	if cloudErr == nil {
+	if !errors.Is(cloudErr, os.ErrNotExist) {
 		cloudErr = c.NextComponent().DeleteDir(options)
 		if cloudErr != nil && !errors.Is(cloudErr, os.ErrNotExist) {
 			log.Err("TieredStorage::DeleteDir : %s cloud failed [%v]", options.Name, cloudErr)
@@ -971,7 +971,7 @@ func (c *TieredStorage) DeleteFile(options internal.DeleteFileOptions) error {
 		return err
 	}
 
-	if cloudErr == nil {
+	if !errors.Is(cloudErr, os.ErrNotExist) {
 		// Delete in the cloud first, so a stale cloud copy cannot resurface once
 		// the local copy is gone. A local-owned file may never have been uploaded.
 		cloudErr = c.NextComponent().DeleteFile(options)
