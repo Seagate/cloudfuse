@@ -22,7 +22,7 @@
 
 Cloudfuse provides the ability to mount a cloud bucket in your local filesystem on Linux and Windows.
 With Cloudfuse you can easily read and write to the cloud, and connect programs on your computer to the cloud even if they're not cloud-aware.
-Cloudfuse uses file caching to provide the performance of local storage, or you can use streaming mode to efficiently access small parts of large files (e.g. video playback).
+Cloudfuse can run in two modes: caching, where the cloud is the source of truth and local disk holds a temporary copy for speed, or tiered storage (Beta), where local disk is the primary copy and the cloud is overflow for data that no longer fits locally.
 Cloudfuse is a fork of [blobfuse2](https://github.com/Azure/azure-storage-fuse), and adds S3 support and Windows support.
 Cloudfuse supports clouds with an S3 or Azure interface.
 
@@ -36,6 +36,7 @@ Cloudfuse supports clouds with an S3 or Azure interface.
 - [Basic Use](#basic-use)
 - [Health Monitor](#health-monitor)
 - [Offline Access (New)](#offline-access-new)
+- [Tiered Storage (Beta)](#tiered-storage-beta)
 - [Command Line Interface](#command-line-interface)
 - [Limitations](#limitations)
 - [License](#license)
@@ -148,7 +149,7 @@ manually install Cloudfuse.
 The following describes how to use the Cloudfuse CLI.
 
 1. Create a basic configuration file (TUI):
-   If you would like an easy way to get started with cloudfuse, run the following to launch a TUI to configure cloudfuse. If you prefer to configure manually, checkout how to write a config file: <https://github.com/Seagate/cloudfuse/wiki/Config-File>
+   If you would like an easy way to get started with cloudfuse, run the following to launch a TUI to configure cloudfuse. The TUI does not currently support tiering. If you prefer to configure manually, checkout how to write a config file: <https://github.com/Seagate/cloudfuse/wiki/Config-File>
 
    ```bash
    cloudfuse config
@@ -313,6 +314,16 @@ Visit [here](https://github.com/Seagate/cloudfuse/wiki/Health-Monitor) to set it
 Cloudfuse now supports offline access through the `file_cache` component. When cloud storage is unreachable, reads and writes continue against the local cache and are flushed to cloud storage once connectivity is restored. The feature is **enabled by default** and can be disabled via the `block-offline-access` flag.
 
 > **Note:** Cloudfuse uses eventual consistency with last-writer-wins semantics. Offline access can extend the consistency window indefinitely and **increases the risk of data conflicts in multi-client setups!** See [component/file_cache/OfflineAccess.md](component/file_cache/OfflineAccess.md) for full details and configuration guidance.
+
+## Tiered Storage (Beta)
+
+> **Beta:** Tiered storage is available for testing but is not yet generally supported.
+
+Use `tiered_storage` when you want cloud storage to extend local capacity. New and recently used files stay on local storage; older files are moved to the cloud as local space fills.
+
+> **Important:** The cloud bucket or container is not a complete copy of your data. Tiered storage is not a backup or a way to share data between machines. Use the Cloudfuse mount to access your files.
+
+See the [tiered storage guide](component/tiered_storage/README.md) for configuration, migration examples, and operating details. For a starting configuration, see [sampleTieredStorageConfigS3.yaml](sample_configs/sampleTieredStorageConfigS3.yaml).
 
 ## Limitations
 

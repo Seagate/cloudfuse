@@ -107,15 +107,17 @@ func GetDiskUsageFromStatfs(path string) (float64, float64, error) {
 // GetAvailFree returns the bytes available to the caller, honoring per-user
 // quotas, and the total free bytes on the volume containing path.
 func GetAvailFree(path string) (avail, free uint64, err error) {
+	avail, free, _, err = GetAvailFreeTotal(path)
+	return avail, free, err
+}
+
+func GetAvailFreeTotal(path string) (avail, free, total uint64, err error) {
 	pathPtr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
-	var total uint64
-	if err := windows.GetDiskFreeSpaceEx(pathPtr, &avail, &total, &free); err != nil {
-		return 0, 0, err
-	}
-	return avail, free, nil
+	err = windows.GetDiskFreeSpaceEx(pathPtr, &avail, &total, &free)
+	return avail, free, total, err
 }
 
 // GetFileTimes returns the last access and creation times of a local file.
@@ -127,6 +129,17 @@ func GetFileTimes(info fs.FileInfo) (atime, ctime time.Time) {
 	}
 	return time.Unix(0, stat.LastAccessTime.Nanoseconds()),
 		time.Unix(0, stat.CreationTime.Nanoseconds())
+}
+
+// IsProtectedSystemFile reports whether info is marked both hidden and
+// system, which Explorer treats as a protected operating system file.
+func IsProtectedSystemFile(info fs.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	if !ok {
+		return false
+	}
+	const protected = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM
+	return stat.FileAttributes&protected == protected
 }
 
 // GetFreeRam: Available ram
