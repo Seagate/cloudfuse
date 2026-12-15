@@ -21,7 +21,7 @@ This version is based on [blobfuse2 2.5.5](https://github.com/Azure/azure-storag
 ### Bugfixes ###
 
 - [#1131](https://github.com/Seagate/cloudfuse/pull/1131) Improve file cache sync performance.
-- [#1135](https://github.com/Seagate/cloudfuse/pull/1135) Allow renameDir to overwrite existing empty diretories (POSIX).
+- [#1135](https://github.com/Seagate/cloudfuse/pull/1135) Allow renameDir to overwrite existing empty directories (POSIX).
 - [#1152](https://github.com/Seagate/cloudfuse/pull/1152) In certain cases, attr_cache was returning incomplete directory listings when offline.
 - [#1147](https://github.com/Seagate/cloudfuse/pull/1147) Don't allow S3 to default to an unauthorized bucket.
 
