@@ -500,7 +500,7 @@ func (bb *BlockBlob) RenameDirectory(ctx context.Context, source string, target 
 	}
 
 	// To rename source marker blob check its properties before calling rename on it.
-	blobClient := bb.Container.NewBlockBlobClient(filepath.Join(bb.Config.prefixPath, source))
+	blobClient := bb.getBlockBlobClient(source)
 	_, err := blobClient.GetProperties(ctx, &blob.GetPropertiesOptions{
 		CPKInfo: bb.blobCPKOpt,
 	})
@@ -677,7 +677,7 @@ func (bb *BlockBlob) GetAttr(ctx context.Context, name string) (attr *internal.O
 		// GetProperties does not return blob index tags. When the configured
 		// filter references tags, fetch them explicitly before deciding.
 		if bb.Config.filterHasTag && !attr.IsDir() {
-			tags, terr := bb.getBlobTags(name)
+			tags, terr := bb.getBlobTags(ctx, name)
 			if terr != nil {
 				log.Err("BlockBlob::GetAttr : Failed to get tags for %s [%s]", name, terr.Error())
 				return attr, syscall.EACCES
@@ -696,9 +696,9 @@ func (bb *BlockBlob) GetAttr(ctx context.Context, name string) (attr *internal.O
 
 // getBlobTags fetches blob index tags for the given blob name and returns them
 // as a flat map. Returns nil if the blob has no tags.
-func (bb *BlockBlob) getBlobTags(name string) (map[string]string, error) {
-	blobClient := bb.Container.NewBlockBlobClient(filepath.Join(bb.Config.prefixPath, name))
-	resp, err := blobClient.GetTags(context.Background(), nil)
+func (bb *BlockBlob) getBlobTags(ctx context.Context, name string) (map[string]string, error) {
+	blobClient := bb.getBlockBlobClient(name)
+	resp, err := blobClient.GetTags(ctx, nil)
 	if err != nil {
 		log.Err("BlockBlob::getBlobTags : Failed to get tags for %s [%s]", name, err.Error())
 		return nil, err
@@ -765,8 +765,15 @@ func (bb *BlockBlob) List(
 	// over BlobItems will fail to identify that directory. In such cases BlobPrefixes help to list all directories
 	// dirList contains all dirs for which we got 0 byte meta file in this iteration, so exclude those and add rest to the list
 	// Note: Since listing is paginated, sometimes the marker file may come in a different iteration from the BlobPrefix. For such
-	// cases we manually call GetAttr to check the existence of the marker file.
-	err = bb.processBlobPrefixes(ctx, listBlob.Segment.BlobPrefixes, dirList, &blobList)
+	// cases we manually call GetAttr to check the existence of the marker file. A single-page listing already contains every possible
+	// marker, so it does not need the additional REST calls.
+	err = bb.processBlobPrefixes(
+		ctx,
+		listBlob.Segment.BlobPrefixes,
+		dirList,
+		&blobList,
+		isSinglePageListing(marker, listBlob.NextMarker),
+	)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -780,6 +787,10 @@ func (bb *BlockBlob) getListPath(prefix string) string {
 		listPath += "/"
 	}
 	return listPath
+}
+
+func isSinglePageListing(marker, nextMarker *string) bool {
+	return (marker == nil || *marker == "") && (nextMarker == nil || *nextMarker == "")
 }
 
 func (bb *BlockBlob) processBlobItems(
@@ -816,7 +827,7 @@ func (bb *BlockBlob) processBlobItems(
 				// the tag filter can be evaluated. This N+1 cost only applies when a
 				// tag= filter is configured on an HNS account.
 				if bb.Config.isHNS {
-					tags, err := bb.getBlobTags(blobAttr.Path)
+					tags, err := bb.getBlobTags(ctx, blobAttr.Path)
 					if err != nil {
 						return nil, nil, syscall.EACCES
 					}
@@ -908,6 +919,7 @@ func (bb *BlockBlob) processBlobPrefixes(
 	blobPrefixes []*container.BlobPrefix,
 	dirList map[string]bool,
 	blobList *[]*internal.ObjAttr,
+	singlePageListing bool,
 ) error {
 	for _, blobInfo := range blobPrefixes {
 		blobInfo.Name = bb.getFileName(*blobInfo.Name)
@@ -923,6 +935,12 @@ func (bb *BlockBlob) processBlobPrefixes(
 				}
 				*blobList = append(*blobList, attr)
 			} else {
+				if singlePageListing {
+					attr := bb.createDirAttr(*blobInfo.Name)
+					*blobList = append(*blobList, attr)
+					continue
+				}
+
 				// marker file not found in current iteration, so we need to manually check attributes via REST
 				_, err := bb.getAttrUsingRest(ctx, *blobInfo.Name)
 				// marker file also not found via manual check, safe to add to list

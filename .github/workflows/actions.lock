@@ -33,7 +33,7 @@ workflows:
         - 'actions/setup-go@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'anchore/sbom-action@v0.24.4'
-        - 'crazy-max/ghaction-import-gpg@v7.0.0'
+        - 'crazy-max/ghaction-import-gpg@v7.1.0'
         - 'goreleaser/goreleaser-action@v7.3.0'
         - 'mlugg/setup-zig@v2.2.1'
         - 'sigstore/cosign-installer@v4.1.4'
@@ -56,7 +56,7 @@ workflows:
         - 'actions/setup-go@v7.1.0'
     '.github/workflows/zizmor.yml':
         - 'actions/checkout@v7.0.1'
-        - 'astral-sh/setup-uv@v10.4.0'
+        - 'astral-sh/setup-uv@v10.4.2'
         - 'github/codeql-action@v4.39.5'
 dependencies:
     'actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae':
@@ -120,9 +120,9 @@ dependencies:
         uses:
             - 'actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae'
             - 'aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514'
-    'astral-sh/setup-uv@v10.4.0':
-        ref: 'v10.4.0'
-        commit: 'sha1-1db35dd8eee11c5894872e0b383ae6c406cf738d'
+    'astral-sh/setup-uv@v10.4.2':
+        ref: 'v10.4.2'
+        commit: 'sha1-36300bab3f61b84e19f32b6bd26b7897f3c7e951'
         owner_id: 115962839
         repo_id: 846733598
     'codespell-project/actions-codespell@v2.4.3':
@@ -130,9 +130,9 @@ dependencies:
         commit: 'sha1-e3258cca84ce02b0bb36a3d41f2c18f719a0cc1a'
         owner_id: 39140587
         repo_id: 263411323
-    'crazy-max/ghaction-import-gpg@v7.0.0':
-        ref: 'v7.0.0'
-        commit: 'sha1-2dc316deee8e90f13e1a351ab510b4d5bc0c82cd'
+    'crazy-max/ghaction-import-gpg@v7.1.0':
+        ref: 'v7.1.0'
+        commit: 'sha1-a5df6135843fedd691afbe38f541d68ee155b7fb'
         owner_id: 1951866
         repo_id: 260488959
     'github/codeql-action@v4.39.5':
