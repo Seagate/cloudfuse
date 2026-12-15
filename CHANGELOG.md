@@ -1,21 +1,29 @@
 # Cloudfuse Changelog #
 
-## **Unreleased** ##
+## **2.5.0** ##
 
 This version is based on [blobfuse2 2.5.5](https://github.com/Azure/azure-storage-fuse/releases/tag/blobfuse2-2.5.5) (upstream).
 
 ### Features ###
 
 - [#1165](https://github.com/Seagate/cloudfuse/pull/1165) Add gzip compression for rolled-over log files in the base logger (`logging.compress` / `--log-compress`)
-- Add s3storage `start-offline` option to allow mounting without a connection to cloud storage
+- [#1148](https://github.com/Seagate/cloudfuse/pull/1148) Add s3storage `start-offline` option to allow mounting without a connection
+- [#1049](https://github.com/Seagate/cloudfuse/pull/1049) Add new tiered_storage component (in beta)
 
 ### Changes ###
 
 - [#1079](https://github.com/Seagate/cloudfuse/pull/1079) Reduce default `block_cache` memory pool size from 80% of free memory to 60% of available memory when `block_cache.mem-size-mb` is not configured
 - [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Remove Lyve Cloud bucket size (`X-Lyve-Size`) support from S3 StatFs, and the `s3storage.disable-usage` option
-- [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Remove size_tracker multi-server eviction offset; StatFs now reports only the tracked mount size
+- [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Remove size_tracker eviction offset; StatFs now reports only the tracked mount size
 - [#1153](https://github.com/Seagate/cloudfuse/pull/1153) S3 endpoint no longer defaults to Lyve Cloud; when unset, the AWS SDK resolves it (`AWS_ENDPOINT_URL`, shared config, or AWS S3)
-- [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Run S3 tests against local emulators instead of Lyve Cloud
+- [#1168](https://github.com/Seagate/cloudfuse/pull/1168) Use max-fuse-threads on Windows to set WinFSP ThreadCount
+
+### Bugfixes ###
+
+- [#1131](https://github.com/Seagate/cloudfuse/pull/1131) Improve file cache sync performance.
+- [#1135](https://github.com/Seagate/cloudfuse/pull/1135) Allow renameDir to overwrite existing empty diretories (POSIX).
+- [#1152](https://github.com/Seagate/cloudfuse/pull/1152) In certain cases, attr_cache was returning incomplete directory listings when offline.
+- [#1147](https://github.com/Seagate/cloudfuse/pull/1147) Don't allow S3 to default to an unauthorized bucket.
 
 ## **2.4.2** ##
 
