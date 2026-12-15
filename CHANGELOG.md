@@ -2,12 +2,16 @@
 
 ## **Unreleased** ##
 
+This version is based on [blobfuse2 2.5.5](https://github.com/Azure/azure-storage-fuse/releases/tag/blobfuse2-2.5.5) (upstream).
+
 ### Features ###
 
+- [#1165](https://github.com/Seagate/cloudfuse/pull/1165) Add gzip compression for rolled-over log files in the base logger (`logging.compress` / `--log-compress`)
 - Add s3storage `start-offline` option to allow mounting without a connection to cloud storage
 
 ### Changes ###
 
+- [#1079](https://github.com/Seagate/cloudfuse/pull/1079) Reduce default `block_cache` memory pool size from 80% of free memory to 60% of available memory when `block_cache.mem-size-mb` is not configured
 - [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Remove Lyve Cloud bucket size (`X-Lyve-Size`) support from S3 StatFs, and the `s3storage.disable-usage` option
 - [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Remove size_tracker multi-server eviction offset; StatFs now reports only the tracked mount size
 - [#1153](https://github.com/Seagate/cloudfuse/pull/1153) S3 endpoint no longer defaults to Lyve Cloud; when unset, the AWS SDK resolves it (`AWS_ENDPOINT_URL`, shared config, or AWS S3)

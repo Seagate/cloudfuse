@@ -535,7 +535,7 @@ func (dl *Datalake) GetAttr(
 			Size:  blobAttr.Size,
 		}
 		if dl.Config.filterHasTag && !blobAttr.IsDir() {
-			tagResp, err := fileClient.GetTags(context.Background(), nil)
+			tagResp, err := fileClient.GetTags(ctx, nil)
 			if err != nil {
 				log.Err("Datalake::GetAttr : Failed to get tags for %s [%s]", name, err.Error())
 				return blobAttr, syscall.EACCES
