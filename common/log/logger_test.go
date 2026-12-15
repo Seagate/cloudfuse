@@ -312,6 +312,44 @@ func TestBaseLoggerCompressesRotatedFile(t *testing.T) {
 	}
 }
 
+func TestNewLoggerPropagatesLogCompress(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "cloudfuse.log")
+	logger, err := NewLogger("base", common.LogConfig{
+		FilePath:    logFile,
+		MaxFileSize: 1,
+		FileCount:   3,
+		Level:       common.ELogLevel.LOG_DEBUG(),
+		LogCompress: true,
+	})
+	if err != nil {
+		t.Fatalf("NewLogger: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := logger.Destroy(); err != nil {
+			t.Errorf("Destroy: %v", err)
+		}
+	})
+
+	baseLogger, ok := logger.(*BaseLogger)
+	if !ok {
+		t.Fatalf("expected *BaseLogger, got %T", logger)
+	}
+	if !baseLogger.fileConfig.LogCompress {
+		t.Fatal("expected NewLogger to propagate LogCompress=true to BaseLogger")
+	}
+
+	baseLogger.logger.Println("new-logger-compressed-entry")
+	if err := baseLogger.LogRotate(); err != nil {
+		t.Fatalf("LogRotate: %v", err)
+	}
+	baseLogger.compressWg.Wait()
+
+	content := readCompressedLog(t, logFile+".1.gz")
+	if !strings.Contains(content, "new-logger-compressed-entry") {
+		t.Fatalf("compressed log does not contain entry: %q", content)
+	}
+}
+
 func TestBaseLoggerPreservesOrderAcrossRapidCompressedRotations(t *testing.T) {
 	logger, logFile := newCompressionTestLogger(t, true)
 
