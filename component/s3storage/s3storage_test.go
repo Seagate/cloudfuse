@@ -262,16 +262,10 @@ func (s *s3StorageTestSuite) uploadReaderAtToObject(
 				UploadId: &uploadID,
 			})
 			if listErr != nil {
-				return errors.Join(
-					err,
-					fmt.Errorf("checking aborted multipart upload: %w", listErr),
-				)
+				return errors.Join(err, fmt.Errorf("failed to verify aborted upload: %w", listErr))
 			}
 			if resp != nil && len(resp.Parts) != 0 {
-				return errors.Join(
-					err,
-					errors.New("abort multipart upload failed and unable to delete all parts"),
-				)
+				return errors.Join(err, errors.New("aborted upload parts remain"))
 			}
 			return err
 		}
