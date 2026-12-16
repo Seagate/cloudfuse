@@ -59,7 +59,7 @@ Source: "..\sample_configs\sampleStreamingConfigS3.yaml"; DestDir: "{userappdata
 ; Deploy default config
 Source: "..\sample_configs\sampleFileCacheConfigS3.yaml"; DestDir: "{userappdata}\{#MyAppName}"; DestName: "config.yaml"; Flags: onlyifdoesntexist
 
-Source: "..\winfsp-2.1.25156.msi"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\winfsp-2.2.26323.msi"; DestDir: "{app}"; Flags: ignoreversion
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
 [Registry]
