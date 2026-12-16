@@ -124,6 +124,19 @@ func (cl *Client) getObjectMultipartDownload(ctx context.Context, name string, f
 // Set count = 0 to read to the end of the object.
 // name is the path to the file.
 func (cl *Client) getObject(ctx context.Context, options getObjectOptions) (io.ReadCloser, error) {
+	result, err := cl.getObjectOutput(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return result.Body, nil
+}
+
+// Wrapper for awsS3Client.GetObject that returns the full response, so callers can check metadata
+// such as ContentLength. The caller must close result.Body.
+func (cl *Client) getObjectOutput(
+	ctx context.Context,
+	options getObjectOptions,
+) (*s3.GetObjectOutput, error) {
 	key := cl.getKey(options.name, options.isSymLink, options.isDir)
 	log.Trace("Client::getObject : get object %s (%d+%d)", key, options.offset, options.count)
 
@@ -167,8 +180,7 @@ func (cl *Client) getObject(ctx context.Context, options getObjectOptions) (io.R
 		return nil, parseS3Err(err, attemptedAction)
 	}
 
-	// return body, err
-	return result.Body, err
+	return result, nil
 }
 
 // Wrapper for awsS3Client.PutObject.

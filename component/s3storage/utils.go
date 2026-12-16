@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -42,6 +43,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	awsHttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/smithy-go"
 )
 
@@ -152,6 +154,17 @@ func parseS3Err(err error, attemptedAction string) error {
 			)
 			return syscall.ENAMETOOLONG
 		}
+		if isInvalidArgumentErr(errorCode, err) {
+			// The service rejected the request itself, e.g. because the key is not a valid name.
+			// Report EINVAL instead of a generic I/O error.
+			log.Err(
+				"%s : Failed to %s with error %s because the request was invalid",
+				functionName,
+				attemptedAction,
+				errorCode,
+			)
+			return syscall.EINVAL
+		}
 	}
 
 	_, hasMaxAttemptsErr := errors.AsType[*retry.MaxAttemptsError](err)
@@ -176,6 +189,22 @@ func parseS3Err(err error, attemptedAction string) error {
 	// print and return the original error
 	log.Err("%s : Failed to %s. Here's why: %v", functionName, attemptedAction, err)
 	return err
+}
+
+// isInvalidArgumentErr reports whether an S3 error means the request (e.g. the key) was invalid.
+// HeadObject responses have no body, so a rejected HEAD only carries HTTP 400 (code "BadRequest").
+func isInvalidArgumentErr(errorCode string, err error) bool {
+	switch errorCode {
+	case "InvalidURI", "InvalidArgument", "InvalidObjectName":
+		return true
+	}
+	if re, ok := errors.AsType[*awsHttp.ResponseError](err); ok {
+		var opErr *smithy.OperationError
+		if errors.As(err, &opErr) && opErr.Operation() == "HeadObject" {
+			return re.HTTPStatusCode() == http.StatusBadRequest
+		}
+	}
+	return false
 }
 
 // TODO: handle AWS S3 storage tiers here

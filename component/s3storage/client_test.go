@@ -1220,11 +1220,35 @@ func (s *clientTestSuite) TestReadInBuffer() {
 
 	outputLen := rand.IntN(bodyLen-1) + 1 // minimum buffer length of 1
 	output := make([]byte, outputLen)
-	err = s.client.ReadInBuffer(ctx, name, 0, int64(outputLen), output)
+	n, err := s.client.ReadInBuffer(ctx, name, 0, int64(outputLen), output)
 
 	// read in buffer should match first outputLen characters of generated body
 	s.assert.NoError(err)
+	s.assert.Equal(outputLen, n)
 	s.assert.Equal(body[:outputLen], output)
+}
+
+func (s *clientTestSuite) TestReadInBufferShortObject() {
+	defer s.cleanupTest()
+	// setup
+	name := generateFileName()
+	body := []byte(randomString(20))
+	_, err := s.awsS3Client.PutObject(context.Background(), &s3.PutObjectInput{
+		Bucket:            aws.String(s.client.Config.AuthConfig.BucketName),
+		Key:               aws.String(name),
+		Body:              bytes.NewReader(body),
+		ChecksumAlgorithm: s.client.Config.checksumAlgorithm,
+	})
+	s.assert.NoError(err)
+
+	// ask for more than the object holds, the way a reader with a stale size would
+	output := make([]byte, 30)
+	n, err := s.client.ReadInBuffer(ctx, name, 10, 30, output)
+
+	// only the bytes that exist are reported
+	s.assert.NoError(err)
+	s.assert.Equal(10, n)
+	s.assert.Equal(body[10:], output[:n])
 }
 func (s *clientTestSuite) TestWriteFromFile() {
 	defer s.cleanupTest()

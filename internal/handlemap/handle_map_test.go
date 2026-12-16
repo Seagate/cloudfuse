@@ -115,6 +115,57 @@ func (suite *HandleMapSuite) TestDirtyHandleCount() {
 	suite.assert.Zero(locks.Get("file").DirtyCount())
 }
 
+func (suite *HandleMapSuite) TestHandleDirtyWhileFlushing() {
+	h := NewHandle("abc")
+	suite.assert.False(h.Dirty())
+
+	// Changes being uploaded are not persisted yet, so the handle is still dirty
+	h.Flags.Set(HandleFlagFlushing)
+	suite.assert.True(h.Dirty())
+
+	h.Flags.Set(HandleFlagDirty)
+	h.Flags.Clear(HandleFlagFlushing)
+	suite.assert.True(h.Dirty())
+
+	h.Flags.Clear(HandleFlagDirty)
+	suite.assert.False(h.Dirty())
+}
+
+func (suite *HandleMapSuite) TestDirtyHandleCountWhileFlushing() {
+	locks := common.NewLockMap()
+	handle := NewHandle("file")
+	flock := locks.Get("file")
+
+	// successful flush with no writes in between
+	handle.SetDirty(locks)
+	handle.StartFlush()
+	suite.assert.True(handle.Dirty())
+	suite.assert.Equal(uint32(1), flock.DirtyCount())
+	handle.EndFlush(locks, true)
+	suite.assert.False(handle.Dirty())
+	suite.assert.Zero(flock.DirtyCount())
+
+	// write during the flush keeps the handle dirty
+	handle.SetDirty(locks)
+	handle.StartFlush()
+	handle.SetDirty(locks)
+	suite.assert.Equal(uint32(1), flock.DirtyCount())
+	handle.EndFlush(locks, true)
+	suite.assert.True(handle.Dirty())
+	suite.assert.False(handle.Flags.IsSet(HandleFlagFlushing))
+	suite.assert.Equal(uint32(1), flock.DirtyCount())
+
+	// failed upload keeps the handle dirty
+	handle.StartFlush()
+	handle.EndFlush(locks, false)
+	suite.assert.True(handle.Dirty())
+	suite.assert.Equal(uint32(1), flock.DirtyCount())
+
+	handle.ClearDirty(locks)
+	suite.assert.False(handle.Dirty())
+	suite.assert.Zero(flock.DirtyCount())
+}
+
 func (suite *HandleMapSuite) TestHandleMap() {
 	h := NewHandle("abc")
 	suite.assert.NotNil(h)

@@ -27,7 +27,7 @@ cloudfuse mount list
 ```
       --cleanup-on-start          Clear cache directory on startup if not empty for file_cache, block_cache, xload components.
   -c, --config-file string        Configures the path for the file where the account credentials are provided. Default is config.yaml in current directory.
-      --disable-kernel-cache      Disable kerneel cache, but keep blobfuse cache. Default value false.
+      --disable-kernel-cache      Disable the kernel cache while retaining Cloudfuse caches. Required when objects can be modified outside Cloudfuse; use attr_cache.timeout-sec to configure attribute freshness.
       --disable-version-check     To disable version check that is performed automatically
   -f, --foreground                Mount the system in foreground mode. Default value false.
       --lazy-write                Async write to storage container after file handle is closed.

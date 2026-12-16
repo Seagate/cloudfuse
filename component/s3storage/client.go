@@ -207,7 +207,6 @@ func (cl *Client) Configure(cfg Config) error {
 			if ae.ErrorCode() == "SignatureDoesNotMatch" {
 				return errInvalidSecretKey
 			}
-			fmt.Println(ae.Error())
 		}
 		return err
 	}
@@ -605,6 +604,11 @@ func (cl *Client) GetAttr(ctx context.Context, name string) (*internal.ObjAttr, 
 		if err == nil {
 			return attr, err
 		}
+		if err == syscall.EINVAL {
+			// The name was rejected by the service, so a directory lookup would fail the same way.
+			log.Err("Client::GetAttr : Invalid name %s", name)
+			return nil, err
+		}
 		if err != syscall.ENOENT {
 			log.Err("Client::GetAttr : Failed to getFileAttr(%s). Here's why: %v", name, err)
 		}
@@ -776,34 +780,62 @@ func (cl *Client) ReadBuffer(
 
 // Download object to provided byte array.
 // Reads starting at a byte offset from the start of the object, with length in bytes = len.
-// len = 0 reads to the end of the object.
+// len = 0 reads to the end of the object (up to len(data) bytes).
 // name is the file path.
+// Returns the number of bytes actually read, which is less than requested when the object is
+// shorter than expected (e.g. it was truncated or overwritten). A response that ends before
+// its Content-Length is an error.
 func (cl *Client) ReadInBuffer(
 	ctx context.Context,
 	name string,
 	offset int64,
 	length int64,
 	data []byte,
-) error {
+) (int, error) {
 	log.Trace("Client::ReadInBuffer : name %s offset %d len %d", name, offset, length)
 	// get object data
-	objectDataReader, err := cl.getObject(
+	result, err := cl.getObjectOutput(
 		ctx,
 		getObjectOptions{name: name, offset: offset, count: length},
 	)
 	if err != nil {
 		log.Err("Client::ReadInBuffer : getObject(%s) failed. Here's why: %v", name, err)
-		return err
+		return 0, err
 	}
 	// read object data
-	defer objectDataReader.Close()
-	_, err = io.ReadFull(objectDataReader, data)
+	defer result.Body.Close()
+
+	buf := data
+	if length > 0 && length < int64(len(buf)) {
+		buf = buf[:length]
+	}
+	n, err := io.ReadFull(result.Body, buf)
 	if err == io.EOF || err == io.ErrUnexpectedEOF {
-		// If we reached the EOF then all the data was correctly read
-		return nil
+		if result.ContentLength != nil && int64(n) < *result.ContentLength {
+			// the response was cut off before all of its data arrived
+			log.Err(
+				"Client::ReadInBuffer : Response for %s ended early (got %d of %d bytes)",
+				name,
+				n,
+				*result.ContentLength,
+			)
+			return n, io.ErrUnexpectedEOF
+		}
+		// the object is shorter than the requested range, so return what it actually has
+		log.Warn(
+			"Client::ReadInBuffer : %s is shorter than expected (requested %d bytes at offset %d, got %d)",
+			name,
+			len(buf),
+			offset,
+			n,
+		)
+		return n, nil
+	}
+	if err != nil {
+		log.Err("Client::ReadInBuffer : Failed to read data for %s. Here's why: %v", name, err)
 	}
 
-	return err
+	return n, err
 }
 
 // Upload from a file handle to an object.
@@ -1066,19 +1098,24 @@ func (cl *Client) Write(ctx context.Context, options *internal.WriteFileOptions)
 		oldDataBuffer := make([]byte, oldDataSize+newBufferSize)
 		if !appendOnly {
 			// fetch the parts that will be impacted by the new changes so we can overwrite them
-			err = cl.ReadInBuffer(
+			n, err := cl.ReadInBuffer(
 				ctx,
 				name,
 				fileOffsets.BlockList[index].StartIndex,
 				oldDataSize,
 				oldDataBuffer,
 			)
+			if err == nil && int64(n) < oldDataSize {
+				// the object changed under us, so uploading now would replace existing data with zeros
+				err = io.ErrUnexpectedEOF
+			}
 			if err != nil {
 				log.Err(
-					"BlockBlob::Write : Failed to read data in buffer %s [%s]",
+					"Client::Write : Failed to read existing data of %s [%s]",
 					name,
 					err.Error(),
 				)
+				return err
 			}
 		}
 		// this gives us where the offset with respect to the buffer that holds our old data - so we can start writing the new data

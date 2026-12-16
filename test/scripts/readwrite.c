@@ -8,9 +8,9 @@
 
 int main()
 {
-    FILE *wfp = fopen("./mnt/blobfuse_mnt/f12.txt", "w");
-    FILE *rfp = fopen("./mnt/blobfuse_mnt/f12.txt", "r");
-    FILE *xfp = fopen("./mnt/blobfuse_mnt/f12.txt", "r");
+    FILE *wfp = fopen("./mnt/cloudfuse_mnt/f12.txt", "w");
+    FILE *rfp = fopen("./mnt/cloudfuse_mnt/f12.txt", "r");
+    FILE *xfp = fopen("./mnt/cloudfuse_mnt/f12.txt", "r");
     char data[200];
     int r = 0;
 

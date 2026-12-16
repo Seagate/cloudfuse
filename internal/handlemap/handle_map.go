@@ -48,6 +48,7 @@ const (
 	_                         // Skip (formerly HandleFlagFSynced)
 	HandleFlagCached          // File is cached in the local system by cloudfuse
 	HandleOpenedAppend        // File is opened for Append
+	HandleFlagFlushing        // A snapshot of the file is being uploaded to storage
 )
 
 // Structure to hold in memory cache for streaming layer
@@ -92,15 +93,18 @@ func NewHandle(path string) *Handle {
 	}
 }
 
-// Dirty : Handle is dirty or not
+// Dirty : Handle has changes that are not persisted in storage yet, either pending or being flushed right now
 func (handle *Handle) Dirty() bool {
-	return handle.Flags.IsSet(HandleFlagDirty)
+	// Read both flags at once, so that a flush handing the state over between them is never seen as clean.
+	return handle.Flags.IsAnySet(HandleFlagDirty, HandleFlagFlushing)
 }
 
 // SetDirtyLocked marks the handle dirty and increments the dirty-handle count while its lock is already held.
+// The dirty-handle count tracks handles for which Dirty() is true, so a handle that is being flushed is counted once.
 func (handle *Handle) SetDirtyLocked(fileLocks *common.LockMap) {
-	if !handle.Dirty() {
-		handle.Flags.Set(HandleFlagDirty)
+	wasDirty := handle.Dirty()
+	handle.Flags.Set(HandleFlagDirty)
+	if !wasDirty {
 		fileLocks.Get(handle.Path).IncDirty()
 	}
 }
@@ -109,8 +113,10 @@ func (handle *Handle) SetDirtyLocked(fileLocks *common.LockMap) {
 func (handle *Handle) SetDirty(fileLocks *common.LockMap) {
 	path := ""
 	handle.Lock()
-	if !handle.Dirty() {
-		handle.Flags.Set(HandleFlagDirty)
+	wasDirty := handle.Dirty()
+	// Always set the dirty flag, even while a flush is in progress, so the change is not lost when that flush ends.
+	handle.Flags.Set(HandleFlagDirty)
+	if !wasDirty {
 		path = handle.Path
 	}
 	handle.Unlock()
@@ -119,13 +125,47 @@ func (handle *Handle) SetDirty(fileLocks *common.LockMap) {
 	}
 }
 
-// ClearDirty clears the handle's dirty flag and decrements the dirty-handle count
+// ClearDirty clears the handle's dirty (and flushing) flags and decrements the dirty-handle count
 func (handle *Handle) ClearDirty(fileLocks *common.LockMap) {
 	path := ""
 	handle.Lock()
 	if handle.Dirty() {
 		handle.Flags.Clear(HandleFlagDirty)
+		handle.Flags.Clear(HandleFlagFlushing)
 		path = handle.Path
+	}
+	handle.Unlock()
+	if path != "" {
+		fileLocks.Get(path).DecDirty()
+	}
+}
+
+// StartFlush hands the dirty state over to the flushing state before a snapshot of the file is uploaded.
+// Changes marked dirty after this call set the dirty flag again, so they are not lost when the flush ends.
+// The handle stays Dirty() (and counted as dirty) until EndFlush.
+func (handle *Handle) StartFlush() {
+	handle.Lock()
+	if handle.Flags.IsSet(HandleFlagDirty) {
+		// Set Flushing before clearing Dirty, so the handle is never seen as clean in between.
+		handle.Flags.Set(HandleFlagFlushing)
+		handle.Flags.Clear(HandleFlagDirty)
+	}
+	handle.Unlock()
+}
+
+// EndFlush ends a flush started by StartFlush. If the upload failed, the handle is marked dirty again
+// so the next flush or close retries it. The dirty-handle count is decremented if the handle is now clean.
+func (handle *Handle) EndFlush(fileLocks *common.LockMap, uploaded bool) {
+	path := ""
+	handle.Lock()
+	if handle.Flags.IsSet(HandleFlagFlushing) {
+		if !uploaded {
+			handle.Flags.Set(HandleFlagDirty)
+		}
+		handle.Flags.Clear(HandleFlagFlushing)
+		if !handle.Dirty() {
+			path = handle.Path
+		}
 	}
 	handle.Unlock()
 	if path != "" {

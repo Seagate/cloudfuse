@@ -229,6 +229,9 @@ type AzStorageOptions struct {
 	UserAssertion           string `config:"user-assertion"                yaml:"user-assertions"`
 	CapMbpsRead             int64  `config:"cap-mbps-read"                 yaml:"cap-mbps-read"`
 	CapIOps                 int64  `config:"cap-iops"                      yaml:"cap-iops"`
+	// Skip the proactive Blob/DFS authentication-validation REST calls made during mount.
+	// Authentication itself is unchanged. Default false.
+	SkipMountValidation bool `config:"skip-mount-validation" yaml:"skip-mount-validation,omitempty"`
 }
 
 // RegisterEnvVariables : Register environment variables
@@ -338,9 +341,16 @@ func ParseAndValidateConfig(az *AzStorage, opt AzStorageOptions) error {
 		return errors.New("account name not provided")
 	}
 	az.stConfig.authConfig.AccountName = opt.AccountName
+	// Mount-time only. Later filesystem operations still use the configured credentials.
+	az.stConfig.skipMountValidation = opt.SkipMountValidation
 
 	// Validate account type property
 	if opt.AccountType == "" {
+		if opt.SkipMountValidation {
+			return errors.New(
+				"account type must be explicitly provided when skip-mount-validation is enabled",
+			)
+		}
 		opt.AccountType = "block"
 	}
 
@@ -622,11 +632,12 @@ func ParseAndValidateConfig(az *AzStorage, opt AzStorageOptions) error {
 	)
 
 	log.Crit(
-		"ParseAndValidateConfig : Telemetry : %s, honour-ACL %v, cap-mbps-read %d, cap-iops %d",
+		"ParseAndValidateConfig : Telemetry : %s, honour-ACL %v, cap-mbps-read %d, cap-iops %d, skip-mount-validation %t",
 		az.stConfig.telemetry,
 		az.stConfig.honourACL,
 		az.stConfig.capMbpsRead,
 		az.stConfig.capIOps,
+		az.stConfig.skipMountValidation,
 	)
 
 	return nil
