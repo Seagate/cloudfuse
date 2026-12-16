@@ -23,16 +23,16 @@ COPY ./cloudfuse-logrotate /etc/logrotate.d/cloudfuse
 
 # Create mount directory structure
 RUN \
-	mkdir -p /mnt/blobfuse_mnt && \
-	mkdir -p /tmp/blobfuse_temp && \
-	chmod 777 /mnt/blobfuse_mnt && \
-	chmod 777 /tmp/blobfuse_temp
+	mkdir -p /mnt/cloudfuse_mnt && \
+	mkdir -p /tmp/cloudfuse_temp && \
+	chmod 777 /mnt/cloudfuse_mnt && \
+	chmod 777 /tmp/cloudfuse_temp
 
 
 # Create the mount script and set it to entry point once container start
 RUN \
 	echo "/sbin/rsyslogd" > /usr/share/cloudfuse/cloudfuse-mount.sh && \
-	echo "cloudfuse mount /mnt/blobfuse_mnt --config-file=/usr/share/cloudfuse/config.yaml  --ignore-open-flags --foreground=true" >> /usr/share/cloudfuse/cloudfuse-mount.sh && \
+	echo "cloudfuse mount /mnt/cloudfuse_mnt --config-file=/usr/share/cloudfuse/config.yaml  --ignore-open-flags --foreground=true" >> /usr/share/cloudfuse/cloudfuse-mount.sh && \
 	echo "cloudfuse unmount all" > /usr/share/cloudfuse/cloudfuse-umount.sh && \
 	chmod 777 /usr/share/cloudfuse/cloudfuse-mount.sh && \
 	chmod 777 /usr/share/cloudfuse/cloudfuse-umount.sh && \

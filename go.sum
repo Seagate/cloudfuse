@@ -119,6 +119,8 @@ github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 h1:6E+4a0GO5zZEnZ
 github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0/go.mod h1:zJYVVT2jmtg6P3p1VtQj7WsuWi/y4VnjVBn7F8KPB3I=
 github.com/montanaflynn/stats v0.15.0 h1:gOmsIN9dNSCRQNFpcGCZOPbJRZQ85fyNk5Gmbgb11Jg=
 github.com/montanaflynn/stats v0.15.0/go.mod h1:xmkP2Ib5njMgVeJreDr/tf5J0G+/i/ijWpSH/3IBRsE=
+github.com/nearora-msft/dist-cache-client-go v0.1.1-0.20261009101416-5c6cc71245fd h1:2aSxBR8TjfNfPK+d73TNCVd5rigqFpmlXO4ykq8RYV8=
+github.com/nearora-msft/dist-cache-client-go v0.1.1-0.20261009101416-5c6cc71245fd/go.mod h1:MEEXqkSQUzi/nArhEm7wJqcMhDYkLROmI28+6O4AVQ0=
 github.com/netresearch/go-cron v0.19.0 h1:G42M1vyZN+Pkgph0kCOLZyexEGXZ55uzprvTfFpytMI=
 github.com/netresearch/go-cron v0.19.0/go.mod h1:8HWm4hvHC3npgXeMSSEyGy3ZZBnLqDSLd+4v5al2i08=
 github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
@@ -250,6 +252,8 @@ golang.org/x/xerrors v0.0.0-20190717185122-a985d3407aa7/go.mod h1:I/5z698sn9Ka8T
 golang.org/x/xerrors v0.0.0-20191204190536-9bdfabe68543/go.mod h1:I/5z698sn9Ka8TeJc9MKroUUfqBBauWjQqLJ2OPfmY0=
 gonum.org/v1/gonum v0.17.0 h1:VbpOemQlsSMrYmn7T2OUvQ4dqxQXU+ouZFQsZOx50z4=
 gonum.org/v1/gonum v0.17.0/go.mod h1:El3tOrEuMpv2UdMrbNlKEh9vd86bmQ6vqIcDwxEOc1E=
+google.golang.org/protobuf v1.36.11 h1:fV6ZwhNocDyBLK0dj+fg8ektcVegBBuEolpbTQyBNVE=
+google.golang.org/protobuf v1.36.11/go.mod h1:HTf+CrKn2C3g5S8VImy6tdcUvCska2kB7j23XfzDpco=
 gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
 gopkg.in/ini.v1 v1.68.0 h1:Ml6Jlmf35dsiLcxJaRSjck7dxkxCOHd9T/E1f6jV9EE=
 gopkg.in/ini.v1 v1.68.0/go.mod h1:x/cyOwCgZqOkJoDIJ3c1KNHMo10+nLGAhh+kn3Zizss=

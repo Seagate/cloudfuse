@@ -51,6 +51,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/streaming"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blockblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/service"
@@ -313,6 +314,41 @@ func (bb *BlockBlob) CreateFile(ctx context.Context, name string, mode os.FileMo
 	return bb.WriteFromBuffer(ctx, name, nil, data)
 }
 
+func (bb *BlockBlob) createFileIfAbsent(ctx context.Context, name string) (*azcore.ETag, error) {
+	etag, err := bb.uploadBuffer(ctx, name, nil, nil, &blob.AccessConditions{
+		ModifiedAccessConditions: &blob.ModifiedAccessConditions{
+			IfNoneMatch: to.Ptr(azcore.ETagAny),
+		},
+	})
+	if bloberror.HasCode(err, bloberror.BlobAlreadyExists, bloberror.ConditionNotMet) {
+		return nil, syscall.EEXIST
+	}
+	if err != nil {
+		return nil, err
+	}
+	if etag == nil || *etag == "" {
+		return nil, fmt.Errorf(
+			"blob upload returned no ETag for %s; cannot safely set permissions or remove the blob",
+			name,
+		)
+	}
+	return etag, nil
+}
+
+func (bb *BlockBlob) deleteFileIfMatch(
+	ctx context.Context,
+	name string,
+	etag *azcore.ETag,
+) error {
+	blobClient := bb.getBlobClient(name)
+	_, err := blobClient.Delete(ctx, &blob.DeleteOptions{
+		AccessConditions: &blob.AccessConditions{
+			ModifiedAccessConditions: &blob.ModifiedAccessConditions{IfMatch: etag},
+		},
+	})
+	return err
+}
+
 // CreateDirectory : Create a new directory in the container/virtual directory
 func (bb *BlockBlob) CreateDirectory(ctx context.Context, name string) error {
 	log.Trace("BlockBlob::CreateDirectory : name %s", name)
@@ -542,6 +578,13 @@ func (bb *BlockBlob) getAttrUsingRest(
 	if err != nil {
 		e := storeBlobErrToErr(err)
 		switch e {
+		case ErrInvalidArgument:
+			log.Err(
+				"BlockBlob::getAttrUsingRest : Storage rejected blob name %s [%s]",
+				name,
+				err.Error(),
+			)
+			return attr, syscall.EINVAL
 		case ErrFileNotFound:
 			return attr, syscall.ENOENT
 		case InvalidPermission:
@@ -600,6 +643,13 @@ func (bb *BlockBlob) getAttrUsingList(
 		if err != nil {
 			e := storeBlobErrToErr(err)
 			switch e {
+			case ErrInvalidArgument:
+				log.Err(
+					"BlockBlob::getAttrUsingList : Storage rejected blob name %s [%s]",
+					name,
+					err.Error(),
+				)
+				return attr, syscall.EINVAL
 			case ErrFileNotFound:
 				return attr, syscall.ENOENT
 			case InvalidPermission:
@@ -1164,6 +1214,10 @@ func (bb *BlockBlob) ReadBuffer(
 }
 
 // ReadInBuffer : Download specific range from a file to a user provided buffer
+// Specifying "0" len will download from offset till the end of blob (bounded by len(data)).
+// Returns the number of bytes actually copied into data, which can be less than the requested
+// length if the blob was truncated after its size was last fetched. A download that is cut off
+// before the end of the response fails instead.
 func (bb *BlockBlob) ReadInBuffer(
 	ctx context.Context,
 	name string,
@@ -1171,10 +1225,31 @@ func (bb *BlockBlob) ReadInBuffer(
 	length int64,
 	data []byte,
 	etag *string,
-) error {
+) (int, error) {
 	// log.Trace("BlockBlob::ReadInBuffer : name %s", name)
 	if etag != nil {
 		*etag = ""
+	}
+
+	if length < 0 || length > int64(len(data)) {
+		log.Err(
+			"BlockBlob::ReadInBuffer : Invalid length %d for buffer of size %d for blob %s",
+			length,
+			len(data),
+			name,
+		)
+		return 0, syscall.EINVAL
+	}
+
+	// Restrict the destination to the requested range so the reported byte count
+	// always reflects only the bytes that were received from the service.
+	if length > 0 {
+		data = data[:length]
+	}
+
+	// A count of 0 would request the rest of the blob, so always request the size of the buffer.
+	if len(data) == 0 {
+		return 0, nil
 	}
 
 	blobClient := bb.getBlobClient(name)
@@ -1184,7 +1259,7 @@ func (bb *BlockBlob) ReadInBuffer(
 	opt := &blob.DownloadStreamOptions{
 		Range: blob.HTTPRange{
 			Offset: offset,
-			Count:  length,
+			Count:  int64(len(data)),
 		},
 		CPKInfo: bb.blobCPKOpt,
 	}
@@ -1195,9 +1270,9 @@ func (bb *BlockBlob) ReadInBuffer(
 		e := storeBlobErrToErr(err)
 		switch e {
 		case ErrFileNotFound:
-			return syscall.ENOENT
+			return 0, syscall.ENOENT
 		case InvalidRange:
-			return syscall.ERANGE
+			return 0, syscall.ERANGE
 		}
 
 		log.Err(
@@ -1205,40 +1280,125 @@ func (bb *BlockBlob) ReadInBuffer(
 			name,
 			err.Error(),
 		)
-		return err
+		return 0, err
 	}
 
 	var streamBody io.ReadCloser = downloadResponse.NewRetryReader(ctx, nil)
-	dataRead, err := io.ReadFull(streamBody, data)
+	defer func() {
+		if err := streamBody.Close(); err != nil {
+			log.Err(
+				"BlockBlob::ReadInBuffer : Failed to close body for blob %s [%s]",
+				name,
+				err.Error(),
+			)
+		}
+	}()
 
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	// Read until the buffer is full or the body ends. io.ReadFull would report a body that ends cleanly before the
+	// buffer is full the same way as one that is cut off, as io.ErrUnexpectedEOF. Only a clean end means the range goes
+	// past the end of the blob. A body that is cut off, even after the retries of the reader, fails the read, whether or
+	// not the response has a Content-Length, which the transport removes when it decompresses a gzip encoded blob.
+	// A clean end is io.EOF itself: an error that wraps it, such as from a request for the rest of a cut off body that
+	// fails because the connection closes, is not.
+	dataRead := 0
+	var readErr error
+	for dataRead < len(data) && readErr == nil {
+		var n int
+		n, readErr = streamBody.Read(data[dataRead:])
+		dataRead += n
+	}
+
+	if readErr != nil && readErr != io.EOF {
 		log.Err(
 			"BlockBlob::ReadInBuffer : Failed to copy data from body to buffer for blob %s [%s]",
 			name,
-			err.Error(),
+			readErr.Error(),
 		)
-		return err
+		return 0, readErr
 	}
 
-	if dataRead < 0 {
+	if dataRead < 0 || dataRead > len(data) {
 		log.Err(
 			"BlockBlob::ReadInBuffer : Failed to copy data from body to buffer for blob %s",
 			name,
 		)
-		return errors.New("failed to copy data from body to buffer")
+		return 0, errors.New("failed to copy data from body to buffer")
 	}
 
-	err = streamBody.Close()
-	if err != nil {
-		log.Err(
-			"BlockBlob::ReadInBuffer : Failed to close body for blob %s [%s]",
+	// The service returns fewer bytes than requested only when the range goes past the end of the blob, and then its
+	// Content-Length is shorter as well. Also fail a body that ends cleanly but before its Content-Length.
+	if downloadResponse.ContentLength != nil {
+		expected := min(*downloadResponse.ContentLength, int64(len(data)))
+		if int64(dataRead) < expected {
+			log.Err(
+				"BlockBlob::ReadInBuffer : Incomplete download of blob %s at offset %d, expected %d bytes, received %d bytes",
+				name,
+				offset,
+				expected,
+				dataRead,
+			)
+			return 0, fmt.Errorf(
+				"incomplete download of blob %s at offset %d: expected %d bytes, received %d bytes: %w",
+				name,
+				offset,
+				expected,
+				dataRead,
+				io.ErrUnexpectedEOF,
+			)
+		}
+	}
+
+	if length > 0 && int64(dataRead) < length {
+		// Blob is smaller than expected, most likely it was truncated or overwritten after its size was fetched.
+		log.Warn(
+			"BlockBlob::ReadInBuffer : Short read for blob %s at offset %d, requested %d bytes, received %d bytes",
 			name,
-			err.Error(),
+			offset,
+			length,
+			dataRead,
 		)
 	}
 
 	if etag != nil {
 		*etag = sanitizeEtag(downloadResponse.ETag)
+	}
+
+	return dataRead, nil
+}
+
+// readRangeInBuffer : Download exactly length bytes from offset into data, failing on a short read.
+// Used by internal read-modify-write paths which must not upload partially filled buffers.
+func (bb *BlockBlob) readRangeInBuffer(
+	ctx context.Context,
+	name string,
+	offset int64,
+	length int64,
+	data []byte,
+) error {
+	if length == 0 {
+		return nil
+	}
+
+	n, err := bb.ReadInBuffer(ctx, name, offset, length, data, nil)
+	if err != nil {
+		return err
+	}
+
+	if int64(n) != length {
+		log.Err(
+			"BlockBlob::readRangeInBuffer : Short read for blob %s at offset %d, expected %d bytes, received %d bytes",
+			name,
+			offset,
+			length,
+			n,
+		)
+		return fmt.Errorf(
+			"short read for blob %s at offset %d: expected %d bytes, received %d bytes",
+			name,
+			offset,
+			length,
+			n,
+		)
 	}
 
 	return nil
@@ -1413,16 +1573,28 @@ func (bb *BlockBlob) WriteFromBuffer(
 	metadata map[string]*string,
 	data []byte,
 ) error {
-	log.Trace("BlockBlob::WriteFromBuffer : name %s", name)
+	_, err := bb.uploadBuffer(ctx, name, metadata, data, nil)
+	return err
+}
+
+func (bb *BlockBlob) uploadBuffer(
+	ctx context.Context,
+	name string,
+	metadata map[string]*string,
+	data []byte,
+	conditions *blob.AccessConditions,
+) (*azcore.ETag, error) {
+	log.Trace("BlockBlob::uploadBuffer : name %s", name)
 	blobClient := bb.getBlockBlobClient(name)
 
-	defer log.TimeTrack(time.Now(), "BlockBlob::WriteFromBuffer", name)
+	defer log.TimeTrack(time.Now(), "BlockBlob::uploadBuffer", name)
 
-	_, err := blobClient.UploadBuffer(ctx, data, &blockblob.UploadBufferOptions{
-		BlockSize:   bb.Config.blockSize,
-		Concurrency: bb.Config.maxConcurrency,
-		Metadata:    metadata,
-		AccessTier:  bb.Config.defaultTier,
+	resp, err := blobClient.UploadBuffer(ctx, data, &blockblob.UploadBufferOptions{
+		BlockSize:        bb.Config.blockSize,
+		Concurrency:      bb.Config.maxConcurrency,
+		Metadata:         metadata,
+		AccessTier:       bb.Config.defaultTier,
+		AccessConditions: conditions,
 		HTTPHeaders: &blob.HTTPHeaders{
 			BlobContentType: new(getContentType(name)),
 		},
@@ -1430,11 +1602,11 @@ func (bb *BlockBlob) WriteFromBuffer(
 	})
 
 	if err != nil {
-		log.Err("BlockBlob::WriteFromBuffer : Failed to upload blob %s [%s]", name, err.Error())
-		return err
+		log.Err("BlockBlob::uploadBuffer : Failed to upload blob %s [%s]", name, err.Error())
+		return nil, err
 	}
 
-	return nil
+	return resp.ETag, nil
 }
 
 // GetFileBlockOffsets: store blocks ids and corresponding offsets
@@ -1607,6 +1779,7 @@ func (bb *BlockBlob) createNewBlocksTruncate(
 
 			if lastBlock.EndIndex-lastBlock.StartIndex < blockSize {
 				// last block is smaller than block size, so adjust it
+				existingSize := lastBlock.EndIndex - lastBlock.StartIndex
 				lastBlock.EndIndex = min(lastBlock.StartIndex+blockSize, options.NewSize)
 
 				lastBlock.Data = make([]byte, lastBlock.EndIndex-lastBlock.StartIndex)
@@ -1615,13 +1788,13 @@ func (bb *BlockBlob) createNewBlocksTruncate(
 				// create the new block id for this block otherwise it would corrupt the state of the blob.
 				lastBlock.Id = common.GetBlockID(blockList.BlockIdLength)
 
-				err := bb.ReadInBuffer(
+				// Only the existing part of the block is in storage, the extended part stays zero-filled.
+				err := bb.readRangeInBuffer(
 					ctx,
 					options.Name,
 					lastBlock.StartIndex,
-					lastBlock.EndIndex-lastBlock.StartIndex,
+					existingSize,
 					lastBlock.Data,
-					nil,
 				)
 				if err != nil {
 					log.Err(
@@ -1695,13 +1868,12 @@ func (bb *BlockBlob) removeBlocksTruncate(
 		// create the new block id for this block otherwise it would corrupt the state of the blob.
 		blk.Id = common.GetBlockID(blockList.BlockIdLength)
 
-		err := bb.ReadInBuffer(
+		err := bb.readRangeInBuffer(
 			ctx,
 			options.Name,
 			blk.StartIndex,
 			blk.EndIndex-blk.StartIndex,
 			blk.Data,
-			nil,
 		)
 		if err != nil {
 			log.Err(
@@ -1796,7 +1968,7 @@ func (bb *BlockBlob) TruncateFileWithoutBlocks(
 
 	if options.OldSize > 0 {
 		// Read the file
-		err = bb.ReadInBuffer(ctx, options.Name, 0, min(options.NewSize, options.OldSize), buf, nil)
+		err = bb.readRangeInBuffer(ctx, options.Name, 0, min(options.NewSize, options.OldSize), buf)
 		if err != nil {
 			log.Err(
 				"BlockBlob::TruncateFileWithoutBlocks : Failed to read small file %s[%v]",
@@ -1858,7 +2030,7 @@ func (bb *BlockBlob) TruncateFileUsingBlocks(
 		buf := make([]byte, options.OldSize)
 
 		// Read the file
-		err = bb.ReadInBuffer(ctx, options.Name, 0, options.OldSize, buf, nil)
+		err = bb.readRangeInBuffer(ctx, options.Name, 0, options.OldSize, buf)
 		if err != nil {
 			log.Err(
 				"BlockBlob::TruncateFileUsingBlocks : Failed to read small file %s[%v]",
@@ -2007,13 +2179,12 @@ func (bb *BlockBlob) Write(ctx context.Context, options *internal.WriteFileOptio
 		oldDataBuffer := make([]byte, oldDataSize+newBufferSize)
 		if !appendOnly {
 			// fetch the blocks that will be impacted by the new changes so we can overwrite them
-			err = bb.ReadInBuffer(
+			err = bb.readRangeInBuffer(
 				ctx,
 				name,
 				fileOffsets.BlockList[index].StartIndex,
 				oldDataSize,
 				oldDataBuffer,
-				nil,
 			)
 			if err != nil {
 				log.Err(
@@ -2021,6 +2192,7 @@ func (bb *BlockBlob) Write(ctx context.Context, options *internal.WriteFileOptio
 					name,
 					err.Error(),
 				)
+				return err
 			}
 		}
 		// this gives us where the offset with respect to the buffer that holds our old data - so we can start writing the new data

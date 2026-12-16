@@ -28,7 +28,7 @@ cloudfuse mount <mount path> [flags]
 ```
       --cleanup-on-start             Clear cache directory on startup if not empty for file_cache, block_cache, xload components.
   -c, --config-file string           Configures the path for the file where the account credentials are provided. Default is config.yaml in current directory.
-      --disable-kernel-cache         Disable kerneel cache, but keep blobfuse cache. Default value false.
+      --disable-kernel-cache         Disable the kernel cache while retaining Cloudfuse caches. Required when objects can be modified outside Cloudfuse; use attr_cache.timeout-sec to configure attribute freshness.
       --dry-run                      Test mount configuration, credentials, etc., but don't make any changes to the container or the local file system. Implies foreground.
       --enable-remount-system        Remount container on server restart. Mount will restart on reboot.
       --enable-remount-user          Remount container on server restart for current user. Mount will restart on current user log in.

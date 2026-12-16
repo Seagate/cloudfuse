@@ -74,6 +74,11 @@ func (l *LockMapItem) Lock() {
 	l.mtx.Lock()
 }
 
+// TryLock locks the file only if no other operation currently holds its lock.
+func (l *LockMapItem) TryLock() bool {
+	return l.mtx.TryLock()
+}
+
 // UnLock this file exclusively
 func (l *LockMapItem) Unlock() {
 	l.mtx.Unlock()

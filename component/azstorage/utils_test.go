@@ -39,6 +39,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azdatalake/datalakeerror"
 	"github.com/stretchr/testify/assert"
@@ -781,6 +782,12 @@ func (s *utilsTestSuite) TestStoreDatalakeErrToErr() {
 			expected: InvalidPermission,
 		},
 		{name: "PathIsTooDeep", code: datalakeerror.PathIsTooDeep, expected: ErrPathTooDeep},
+		{name: "InvalidURI", code: datalakeerror.InvalidURI, expected: ErrInvalidArgument},
+		{
+			name:     "InvalidQueryParameterValue",
+			code:     datalakeerror.InvalidQueryParameterValue,
+			expected: ErrInvalidArgument,
+		},
 		{
 			name:     "Unknown",
 			code:     datalakeerror.StorageErrorCode("UnknownCode"),
@@ -799,6 +806,15 @@ func (s *utilsTestSuite) TestStoreDatalakeErrToErr() {
 	// nil error returns ErrNoErr
 	result := storeDatalakeErrToErr(nil)
 	assert.Equal(uint16(ErrNoErr), result)
+}
+
+func (s *utilsTestSuite) TestStoreBlobInvalidArgumentErrToErr() {
+	assert := assert.New(s.T())
+
+	for _, code := range []bloberror.Code{bloberror.InvalidURI, bloberror.InvalidQueryParameterValue} {
+		respErr := &azcore.ResponseError{ErrorCode: string(code)}
+		assert.Equal(uint16(ErrInvalidArgument), storeBlobErrToErr(respErr))
+	}
 }
 
 func (s *utilsTestSuite) TestRemovePrefixPath() {

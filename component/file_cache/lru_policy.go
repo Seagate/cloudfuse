@@ -101,6 +101,9 @@ const (
 	snapshotPath = ".fileCacheSnapshot.gob"
 )
 
+// Retry deleting evicted files whose lock was busy after this interval.
+var purgeRetryInterval = 250 * time.Millisecond
+
 var _ cachePolicy = &lruPolicy{}
 
 func NewLRUPolicy(cfg cachePolicyConfig) cachePolicy {
@@ -418,6 +421,11 @@ func (p *lruPolicy) clearCache() {
 	log.Trace("lruPolicy::ClearCache")
 	defer p.wg.Done()
 
+	// Files whose lock was busy wait here and are retried only when the timer fires, so new
+	// requests do not rescan them. The timer runs only while files are waiting.
+	busy := make(map[string]struct{})
+	var retry <-chan time.Time
+
 	for {
 		select {
 		case <-p.cacheTimeoutMonitor:
@@ -425,7 +433,15 @@ func (p *lruPolicy) clearCache() {
 			// File cache timeout has hit so delete all unused files for past N seconds
 			p.updateMarker()
 			p.printNodes()
-			p.deleteExpiredNodes()
+			waitForRetry(busy, p.deleteExpiredNodes())
+
+		case <-retry:
+			retry = nil
+			for name := range busy {
+				if p.deleteItem(name) {
+					delete(busy, name)
+				}
+			}
 
 		case <-p.diskUsageMonitor:
 			// File cache timeout has not occurred so just monitor the cache usage
@@ -446,7 +462,7 @@ func (p *lruPolicy) clearCache() {
 					cleanupCount++
 					p.updateMarker()
 					p.printNodes()
-					p.deleteExpiredNodes()
+					waitForRetry(busy, p.deleteExpiredNodes())
 
 					pUsage := getUsagePercentage(p.cacheSize, p.maxSizeMB)
 					if pUsage < p.lowThreshold || cleanupCount >= 3 {
@@ -463,6 +479,17 @@ func (p *lruPolicy) clearCache() {
 		case <-p.closeSignal:
 			return
 		}
+
+		if len(busy) > 0 && retry == nil {
+			retry = time.After(purgeRetryInterval)
+		}
+	}
+}
+
+// waitForRetry adds files that could not be deleted because their lock was busy to the retry set.
+func waitForRetry(busy map[string]struct{}, names []string) {
+	for _, name := range names {
+		busy[name] = struct{}{}
 	}
 }
 
@@ -522,13 +549,15 @@ func (p *lruPolicy) setHead(node *lruNode) {
 	p.head = node
 }
 
-func (p *lruPolicy) deleteExpiredNodes() {
+// deleteExpiredNodes evicts expired files. It returns the files that could not be deleted because their
+// lock was busy, so the caller can retry them later.
+func (p *lruPolicy) deleteExpiredNodes() (busy []string) {
 	log.Debug("lruPolicy::deleteExpiredNodes : Starts")
 
 	p.Lock()
 	if p.lastMarker.next == nil {
 		p.Unlock()
-		return
+		return nil
 	}
 
 	delItems := make([]*lruNode, 0, p.maxEviction)
@@ -563,6 +592,11 @@ func (p *lruPolicy) deleteExpiredNodes() {
 	if node != nil {
 		node.prev = p.lastMarker
 	}
+	// Detach the evicted batch from the nodes that remain. Otherwise, extracting the last evicted
+	// node (e.g. when it is used again) would overwrite the back link of the first remaining node.
+	if len(delItems) > 0 {
+		delItems[len(delItems)-1].next = nil
+	}
 	p.Unlock()
 
 	log.Debug("lruPolicy::deleteExpiredNodes : List generated %d items", count)
@@ -572,15 +606,20 @@ func (p *lruPolicy) deleteExpiredNodes() {
 		restored := !item.deleted.Load()
 		if !restored {
 			p.nodeMap.Delete(item.name)
-			p.deleteItem(item.name)
+			if !p.deleteItem(item.name) {
+				busy = append(busy, item.name)
+			}
 		}
 		item.Unlock()
 	}
 
 	log.Debug("lruPolicy::deleteExpiredNodes : Ends")
+	return busy
 }
 
-func (p *lruPolicy) deleteItem(name string) {
+// deleteItem never waits for a file lock, so a long upload or download cannot stall eviction.
+// It returns false if the lock is busy and deletion must be retried.
+func (p *lruPolicy) deleteItem(name string) bool {
 	log.Trace("lruPolicy::deleteItem : Deleting %s", name)
 
 	objName := common.NormalizeObjectName(strings.TrimPrefix(name, p.tmpPath))
@@ -590,7 +629,7 @@ func (p *lruPolicy) deleteItem(name string) {
 			name,
 			p.tmpPath,
 		)
-		return
+		return true
 	}
 
 	if objName[0] == '/' {
@@ -598,28 +637,31 @@ func (p *lruPolicy) deleteItem(name string) {
 	}
 
 	flock := p.fileLocks.Get(objName)
-	flock.Lock()
+	if !flock.TryLock() {
+		log.Debug("lruPolicy::DeleteItem : File is busy %s", objName)
+		return false
+	}
 	defer flock.Unlock()
 
 	// check if the file has been marked valid again after removeNode was called
 	_, found := p.nodeMap.Load(name)
 	if found {
 		log.Warn("lruPolicy::DeleteItem : File marked valid %s", objName)
-		return
+		return true
 	}
 
 	// Check if there are any open handles to this file or not
 	if flock.Count() > 0 {
 		log.Warn("lruPolicy::DeleteItem : File in use %s", name)
 		p.CacheValid(name)
-		return
+		return true
 	}
 
 	// check if the file is pending upload (it was modified offline)
 	if _, syncPending := p.pendingOps.Load(objName); syncPending {
 		log.Warn("lruPolicy::DeleteItem : %s File is not synchronized to cloud storage", name)
 		p.CacheValid(name)
-		return
+		return true
 	}
 
 	// There are no open handles for this file so it's safe to remove this
@@ -627,7 +669,7 @@ func (p *lruPolicy) deleteItem(name string) {
 	_, err := os.Stat(name)
 	if err != nil && os.IsNotExist(err) {
 		// file was already deleted - this is normal
-		return
+		return true
 	}
 	err = deleteFile(name, p.cacheSize)
 	if err != nil && !os.IsNotExist(err) {
@@ -637,6 +679,7 @@ func (p *lruPolicy) deleteItem(name string) {
 	// File was deleted so try clearing its parent directory
 	// TODO: Delete directories up the path recursively that are "safe to delete". Ensure there is no race between this code and code that creates directories (like OpenFile)
 	// This might require something like hierarchical locking.
+	return true
 }
 
 func (p *lruPolicy) printNodes() {
