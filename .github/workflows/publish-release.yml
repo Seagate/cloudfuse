@@ -67,7 +67,7 @@ jobs:
       - name: Download WinFSP installer
         if: ${{ ! steps.restore-winfsp-installer.outputs.cache-hit }}
         shell: bash
-        run: curl -LOf https://github.com/winfsp/winfsp/releases/download/v2.1/${{ env.winfsp }}
+        run: curl -LOf https://github.com/winfsp/winfsp/releases/download/v2.2/${{ env.winfsp }}
 
       - name: Cache WinFSP installer
         if: ${{ ! steps.restore-winfsp-installer.outputs.cache-hit }}

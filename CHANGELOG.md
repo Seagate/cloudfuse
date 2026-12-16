@@ -2,16 +2,19 @@
 
 ## **2.5.0** ##
 
-This version is based on [blobfuse2 2.5.5](https://github.com/Azure/azure-storage-fuse/releases/tag/blobfuse2-2.5.5) (upstream).
+This version is based on [blobfuse2 2.5.6](https://github.com/Azure/azure-storage-fuse/releases/tag/blobfuse2-2.5.6) (upstream).
 
 ### Features ###
 
+- [#1167](https://github.com/Seagate/cloudfuse/pull/1167) Add preview `distributed_cache` component for sharing a read-only cache across nodes via DACS (Distributed Accelerator for Cloud Storage)
 - [#1165](https://github.com/Seagate/cloudfuse/pull/1165) Add gzip compression for rolled-over log files in the base logger (`logging.compress` / `--log-compress`)
 - [#1148](https://github.com/Seagate/cloudfuse/pull/1148) Add s3storage `start-offline` option to allow mounting without a connection
 - [#1049](https://github.com/Seagate/cloudfuse/pull/1049) Add new tiered_storage component (in beta)
 
 ### Changes ###
 
+- [#1167](https://github.com/Seagate/cloudfuse/pull/1167) Reject file and directory names containing backslashes (`\`) with `EINVAL`
+- [#1167](https://github.com/Seagate/cloudfuse/pull/1167) Health monitor: include `CreateFile` in `libfuse`, `azstorage`, and `s3storage` aggregate counters and restrict report file/directory permissions
 - [#1079](https://github.com/Seagate/cloudfuse/pull/1079) Reduce default `block_cache` memory pool size from 80% of free memory to 60% of available memory when `block_cache.mem-size-mb` is not configured
 - [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Remove Lyve Cloud bucket size (`X-Lyve-Size`) support from S3 StatFs, and the `s3storage.disable-usage` option
 - [#1153](https://github.com/Seagate/cloudfuse/pull/1153) Remove size_tracker eviction offset; StatFs now reports only the tracked mount size
