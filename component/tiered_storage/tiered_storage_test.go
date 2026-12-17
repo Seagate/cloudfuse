@@ -36,6 +36,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Seagate/cloudfuse/common"
@@ -100,7 +101,7 @@ func (suite *tieredStorageTestSuite) SetupTest() {
 	suite.tier_path = filepath.Join(home_dir, "tiered_storage"+rand)
 	suite.fake_storage_path = filepath.Join(home_dir, "fake_storage"+rand)
 	defaultConfig := fmt.Sprintf(
-		"tiered_storage:\n  path: %s\n  max-size-mb: 1.0\n  offload-io: true\n\nloopbackfs:\n  path: %s",
+		"tiered_storage:\n  path: %s\n  max-size-mb: 1.0\n  min-age-sec: 0\n  offload-io: true\n\nloopbackfs:\n  path: %s",
 		suite.tier_path,
 		suite.fake_storage_path,
 	)
@@ -1148,26 +1149,34 @@ func TestTieredStoragePolicyConfig(t *testing.T) {
 		low          float64
 		maxEviction  uint32
 		pollInterval time.Duration
+		minAge       time.Duration
 	}{
 		{
 			name:   "defaults",
 			config: "max-size-mb: 1",
 			high:   0.9, low: 0.8, maxEviction: 5000,
-			pollInterval: time.Second,
+			pollInterval: time.Second, minAge: 120 * time.Second,
 		},
 		{
 			name:   "custom",
-			config: "max-size-mb: 2\n  high-threshold: 90\n  low-threshold: 70",
+			config: "max-size-mb: 2\n  high-threshold: 90\n  low-threshold: 70\n  min-age-sec: 30",
 			high:   0.9, low: 0.7, maxEviction: 5000,
-			pollInterval: time.Second,
+			pollInterval: time.Second, minAge: 30 * time.Second,
+		},
+		{
+			name:   "zero min age",
+			config: "max-size-mb: 1\n  min-age-sec: 0",
+			high:   0.9, low: 0.8, maxEviction: 5000,
+			pollInterval: time.Second, minAge: 0,
 		},
 		{
 			name:   "default capacity",
 			config: "",
 			high:   0.9, low: 0.8, maxEviction: 5000,
-			pollInterval: time.Second,
+			pollInterval: time.Second, minAge: 120 * time.Second,
 		},
 		{name: "negative capacity", config: "max-size-mb: -1", wantErr: true},
+		{name: "negative min age", config: "max-size-mb: 1\n  min-age-sec: -1", wantErr: true},
 		{
 			name:    "reversed thresholds",
 			config:  "max-size-mb: 1\n  high-threshold: 60\n  low-threshold: 80",
@@ -1201,6 +1210,7 @@ func TestTieredStoragePolicyConfig(t *testing.T) {
 			assert.Equal(t, test.maxEviction, storage.policy.maxEviction)
 			assert.Equal(t, numUploadWorkers, storage.policy.numWorkers)
 			assert.Equal(t, test.pollInterval, storage.policy.pollInterval)
+			assert.Equal(t, test.minAge, storage.policy.minAge)
 		})
 	}
 }
@@ -2540,6 +2550,47 @@ func (suite *tieredStorageTestSuite) TestRenameFileNeverUploadedSucceeds() {
 	)
 	suite.assert.FileExists(suite.localFile("dst"))
 	suite.assert.NoFileExists(filepath.Join(suite.fake_storage_path, "dst"))
+}
+
+func TestRenameFileResetsMinAge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		next := internal.NewMockComponent(ctrl)
+		next.EXPECT().CloudConnected().AnyTimes().Return(true)
+		next.EXPECT().GetAttr(gomock.Any()).AnyTimes().Return(nil, os.ErrNotExist)
+		next.EXPECT().DeleteFile(gomock.Any()).AnyTimes().Return(os.ErrNotExist)
+
+		root := t.TempDir()
+		require.NoError(t, makeTieredRoot(root))
+		fileLocks := common.NewLockMap()
+		storage := &TieredStorage{
+			tieredRoot: root,
+			fileLocks:  fileLocks,
+			diskUsage:  newDiskUsageTracker(root, time.Hour),
+			policy: newLRUQueue(lruQueueConfig{
+				localRoot: filepath.Join(root, localDirName),
+				fileLocks: fileLocks,
+				minAge:    2 * time.Minute,
+			}),
+		}
+		storage.SetNextComponent(next)
+
+		for _, name := range []string{"src", "other"} {
+			h, err := storage.CreateFile(internal.CreateFileOptions{Name: name, Mode: 0644})
+			require.NoError(t, err)
+			_, err = storage.WriteFile(&internal.WriteFileOptions{Handle: h, Data: []byte("data")})
+			require.NoError(t, err)
+			require.NoError(t, storage.ReleaseFile(internal.ReleaseFileOptions{Handle: h}))
+		}
+
+		time.Sleep(3 * time.Minute)
+		require.NoError(t, storage.RenameFile(internal.RenameFileOptions{Src: "src", Dst: "dst"}))
+
+		// dst was just renamed so only "other" is eligible; once minAge passes, dst is eligible too.
+		assert.Equal(t, []string{"other"}, storage.policy.nominate(100, 10))
+		time.Sleep(2 * time.Minute)
+		assert.Equal(t, []string{"other", "dst"}, storage.policy.nominate(100, 10))
+	})
 }
 
 func (suite *tieredStorageTestSuite) TestRenameFileLocalReplacesCloudDst() {

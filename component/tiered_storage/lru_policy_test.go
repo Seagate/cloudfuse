@@ -32,11 +32,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Seagate/cloudfuse/common"
 	"github.com/Seagate/cloudfuse/common/log"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -358,6 +360,92 @@ func (suite *lruPolicyTestSuite) TestStopPolicyMidUpload() {
 
 	err = os.RemoveAll(cache_path)
 	suite.assert.NoError(err)
+}
+
+func TestMinAgeSkipsRecentFiles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		localRoot := t.TempDir()
+		q := newLRUQueue(lruQueueConfig{
+			localRoot: localRoot,
+			minAge:    2 * time.Minute,
+			fileLocks: common.NewLockMap(),
+		})
+
+		for _, name := range []string{"file1", "file2"} {
+			require.NoError(
+				t,
+				os.WriteFile(filepath.Join(localRoot, name), make([]byte, 10), 0644),
+			)
+		}
+
+		q.Enqueue("file1")
+		time.Sleep(time.Minute)
+		q.Enqueue("file2")
+
+		time.Sleep(59 * time.Second)
+		assert.Empty(t, q.nominate(100, 10))
+
+		time.Sleep(time.Second)
+		assert.Equal(t, []string{"file1"}, q.nominate(100, 10))
+
+		// Re-enqueuing file1 resets its age; file2 is still younger than minAge.
+		q.Enqueue("file1")
+		assert.Empty(t, q.nominate(100, 10))
+
+		time.Sleep(time.Minute)
+		assert.Equal(t, []string{"file2"}, q.nominate(100, 10))
+	})
+}
+
+func TestMinAgePromotesOpenFileAndRechecksInEvict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		localRoot := t.TempDir()
+		var uploaded []string
+		q := newLRUQueue(lruQueueConfig{
+			localRoot: localRoot,
+			minAge:    2 * time.Minute,
+			fileLocks: common.NewLockMap(),
+			uploadandCleanFn: func(name string) error {
+				uploaded = append(uploaded, name)
+				return os.Remove(filepath.Join(localRoot, name))
+			},
+		})
+
+		for _, name := range []string{"open", "old", "young"} {
+			require.NoError(
+				t,
+				os.WriteFile(filepath.Join(localRoot, name), make([]byte, 10), 0644),
+			)
+		}
+
+		q.Enqueue("open")
+		q.Enqueue("old")
+		time.Sleep(2 * time.Minute)
+		q.Enqueue("young")
+
+		flock := q.fileLocks.Get("open")
+		flock.Inc()
+
+		names := q.nominate(100, 10)
+		assert.Equal(t, []string{"old"}, names)
+		assert.Equal(t, "open", q.head.name)
+
+		// Closing "open" without Enqueue still respects the promotion timestamp.
+		flock.Dec()
+		assert.Equal(t, []string{"old"}, q.nominate(100, 10))
+
+		// Touching "old" after nomination prevents evict from uploading it.
+		q.Enqueue("old")
+		q.evict("old")
+		assert.Empty(t, uploaded)
+		assert.True(t, queued(q, "old"))
+
+		// Once minAge elapses again, eviction proceeds.
+		time.Sleep(2 * time.Minute)
+		q.evict("old")
+		assert.Equal(t, []string{"old"}, uploaded)
+		assert.False(t, queued(q, "old"))
+	})
 }
 
 func TestLRUPolicyTestSuite(t *testing.T) {
