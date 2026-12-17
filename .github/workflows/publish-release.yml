@@ -179,7 +179,7 @@ jobs:
       - name: Install dependencies
         id: dependencies
         background: true
-        run: sudo apt-get update && sudo apt-get install -y createrepo-c
+        run: sudo apt-get update && sudo apt-get install -y apt-utils createrepo-c
 
       - parallel:
           - name: Checkout gh-pages branch
@@ -205,6 +205,9 @@ jobs:
             with:
               gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
               passphrase: ${{ secrets.GPG_PASSPHRASE }}
+
+      - name: Wait for repository tools
+        wait: dependencies
 
       - name: Update APT repository
         working-directory: ./gh-pages
@@ -236,9 +239,6 @@ jobs:
         env:
           STEPS_IMPORT_GPG_OUTPUTS_FINGERPRINT: ${{ steps.import_gpg.outputs.fingerprint }}
           SECRET_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-
-      - name: Wait for repository tools
-        wait: dependencies
 
       - name: Update RPM repository
         working-directory: ./gh-pages
