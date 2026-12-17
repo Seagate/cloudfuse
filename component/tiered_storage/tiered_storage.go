@@ -73,6 +73,7 @@ type TieredStorageOptions struct {
 
 	HighThreshold uint32 `config:"high-threshold" yaml:"high-threshold,omitempty"`
 	LowThreshold  uint32 `config:"low-threshold"  yaml:"low-threshold,omitempty"`
+	MinAgeSec     int    `config:"min-age-sec"    yaml:"min-age-sec,omitempty"`
 }
 
 // openFileOptions is stored on a lazily opened handle until its first access.
@@ -86,6 +87,7 @@ const (
 
 	defaultHighThreshold      = 90
 	defaultLowThreshold       = 80
+	defaultMinAgeSec          = 120
 	numUploadWorkers          = 8
 	capacityPollInterval      = time.Second
 	reconcileCapacityInterval = 5 * time.Minute
@@ -228,6 +230,13 @@ func (c *TieredStorage) Configure(_ bool) error {
 		log.Err("TieredStorage::Configure : %s", errMsg)
 		return fmt.Errorf("config error in %s [%s]", c.Name(), errMsg)
 	}
+	if !config.IsSet(c.Name() + ".min-age-sec") {
+		conf.MinAgeSec = defaultMinAgeSec
+	}
+	if conf.MinAgeSec < 0 {
+		log.Err("TieredStorage::Configure : min-age-sec must be non-negative")
+		return fmt.Errorf("config error in %s [min-age-sec must be non-negative]", c.Name())
+	}
 
 	if err := c.prepareRoot(); err != nil {
 		log.Err("TieredStorage::Configure : failed to prepare local storage %v", err)
@@ -266,6 +275,7 @@ func (c *TieredStorage) Configure(_ bool) error {
 		numWorkers:       numUploadWorkers,
 		maxEviction:      defaultMaxEviction,
 		pollInterval:     capacityPollInterval,
+		minAge:           time.Duration(conf.MinAgeSec) * time.Second,
 		uploadandCleanFn: c.uploadandCleanFile,
 	})
 
@@ -1431,7 +1441,7 @@ func (c *TieredStorage) RenameFile(options internal.RenameFileOptions) error {
 	}
 
 	// Rename whichever local copy src has, before the harder-to-undo cloud rename.
-	_, srcLocalErr := os.Lstat(srcLocal)
+	srcLocalInfo, srcLocalErr := os.Lstat(srcLocal)
 	_, srcCacheErr := os.Lstat(srcCache)
 	from, to := "", ""
 	promotion := false
@@ -1527,7 +1537,7 @@ func (c *TieredStorage) RenameFile(options internal.RenameFileOptions) error {
 	// update bookkeeping
 	// LRU
 	c.policy.Rename(options.Src, options.Dst)
-	if promotion {
+	if to == dstLocal && (promotion || srcLocalInfo.Mode().IsRegular()) {
 		c.policy.Enqueue(options.Dst)
 	}
 	// open handles
