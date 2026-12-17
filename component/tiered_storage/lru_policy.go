@@ -38,9 +38,10 @@ import (
 )
 
 type lruNode struct {
-	prev *lruNode
-	next *lruNode
-	name string
+	prev      *lruNode
+	next      *lruNode
+	name      string
+	touchedAt time.Time
 }
 
 // lruQueueConfig holds the fields needed to construct an lruQueue.
@@ -56,14 +57,13 @@ type lruQueueConfig struct {
 	numWorkers   int
 	maxEviction  uint32
 	pollInterval time.Duration
+	minAge       time.Duration
 
 	// Called with the object's file lock held.
 	uploadandCleanFn func(name string) error
 }
 
-// lruQueue moves local-only objects to cloud storage. Threshold passes and
-// evict-on-close each run on their own goroutine, which uploads up to
-// numWorkers files at a time.
+// lruQueue moves local-only objects to cloud storage.
 // File locks may be held before mu, never after it.
 type lruQueue struct {
 	mu         sync.Mutex
@@ -156,7 +156,7 @@ func (q *lruQueue) evictDownTo(targetUsed int64) {
 
 	names := q.nominate(used-targetUsed, int(q.maxEviction))
 	if len(names) == 0 {
-		log.Info("lruQueue::evictDownTo : nothing is eligible for eviction")
+		log.Debug("lruQueue::evictDownTo : nothing is eligible for eviction")
 		return
 	}
 
@@ -190,8 +190,8 @@ func (q *lruQueue) evictAll(names []string, onClose bool) {
 	wg.Wait()
 }
 
-// evict uploads and removes local/name unless it is open. On failure, the file stays queued. A name with no
-// regular local file is dequeued, so links are never uploaded.
+// evict uploads and removes local/name unless it is open or newer than minAge. On failure,
+// the file stays queued. A name with no regular local file is dequeued, so links are never uploaded.
 func (q *lruQueue) evict(name string) {
 	flock := q.fileLocks.Get(name)
 	flock.Lock()
@@ -210,6 +210,16 @@ func (q *lruQueue) evict(name string) {
 		return
 	}
 
+	if q.minAge > 0 {
+		q.mu.Lock()
+		node, found := q.nodes[name]
+		tooYoung := found && time.Since(node.touchedAt) < q.minAge
+		q.mu.Unlock()
+		if tooYoung {
+			return
+		}
+	}
+
 	if err := q.uploadandCleanFn(name); err != nil {
 		log.Err("lruQueue::evict : %s upload failed [%v]", name, err)
 		return
@@ -217,7 +227,7 @@ func (q *lruQueue) evict(name string) {
 	q.Dequeue(name)
 }
 
-// nominate picks least recently used closed files covering bytesNeeded.
+// nominate picks least recently used closed files at least minAge old, covering bytesNeeded.
 // Open files are promoted instead.
 func (q *lruQueue) nominate(bytesNeeded int64, limit int) []string {
 	q.mu.Lock()
@@ -232,6 +242,8 @@ func (q *lruQueue) nominate(bytesNeeded int64, limit int) []string {
 
 		if q.fileLocks.Get(node.name).Count() > 0 {
 			busy = append(busy, node)
+		} else if q.minAge > 0 && time.Since(node.touchedAt) < q.minAge {
+			break
 		} else {
 			// A missing file may be mid-rename; evict rechecks under the file lock.
 			names = append(names, node.name)
@@ -246,6 +258,7 @@ func (q *lruQueue) nominate(bytesNeeded int64, limit int) []string {
 	// Relink after walking so traversal cannot revisit promoted nodes.
 	for _, node := range busy {
 		q.extractNode(node)
+		node.touchedAt = time.Now()
 		q.setHead(node)
 	}
 
@@ -264,6 +277,7 @@ func (q *lruQueue) Enqueue(name string) {
 		node = &lruNode{name: name}
 		q.nodes[name] = node
 	}
+	node.touchedAt = time.Now()
 	q.setHead(node)
 }
 

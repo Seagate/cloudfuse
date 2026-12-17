@@ -56,7 +56,7 @@ stateDiagram-v2
 
 ## Capacity and eviction
 
-Eviction runs only in the background. When usage exceeds `high-threshold`, closed local files are uploaded to the cloud and removed locally until usage falls below `low-threshold`.
+Eviction runs only in the background. When usage exceeds `high-threshold`, closed local files that have not been touched for at least `min-age-sec` are uploaded to the cloud and removed locally until usage falls below `low-threshold`.
 
 Thresholds are percentages of `max-size-mb`, but `max-size-mb` is not a hard limit. Writes and downloads can exceed it. The only hard limit is the local filesystem itself; a full disk returns `ENOSPC`.
 

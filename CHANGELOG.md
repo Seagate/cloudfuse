@@ -1,5 +1,13 @@
 # Cloudfuse Changelog #
 
+## **2.5.1** ##
+
+This version is based on [blobfuse2 2.5.6](https://github.com/Azure/azure-storage-fuse/releases/tag/blobfuse2-2.5.6) (upstream).
+
+### Changes ###
+
+- [#1183](https://github.com/Seagate/cloudfuse/pull/1183) Add new tiered storage option: min-age-sec (default 120s).
+
 ## **2.5.0** ##
 
 This version is based on [blobfuse2 2.5.6](https://github.com/Azure/azure-storage-fuse/releases/tag/blobfuse2-2.5.6) (upstream).

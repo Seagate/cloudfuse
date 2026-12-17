@@ -22,6 +22,7 @@ tiered_storage:
   max-size-mb: 1
   high-threshold: 80
   low-threshold: 60
+  min-age-sec: 0
 
 attr_cache:
   timeout-sec: 1
