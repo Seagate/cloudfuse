@@ -1979,6 +1979,9 @@ func (suite *tieredStorageTestSuite) TestStreamDirMergesLocalAndCloudEntries() {
 		&internal.WriteFileOptions{Handle: localHandle, Data: []byte("local data")},
 	)
 	suite.Require().NoError(err)
+	suite.Require().NoError(
+		suite.tieredStorage.ReleaseFile(internal.ReleaseFileOptions{Handle: localHandle}),
+	)
 
 	for _, path := range []string{"cloud", "shared"} {
 		handle, err := suite.loopback.CreateFile(
@@ -2003,6 +2006,9 @@ func (suite *tieredStorageTestSuite) TestStreamDirMergesLocalAndCloudEntries() {
 		&internal.WriteFileOptions{Handle: sharedHandle, Data: []byte("local data")},
 	)
 	suite.Require().NoError(err)
+	suite.Require().NoError(
+		suite.tieredStorage.ReleaseFile(internal.ReleaseFileOptions{Handle: sharedHandle}),
+	)
 
 	attrs := listDir(suite.T(), suite.tieredStorage, "")
 	suite.Require().Len(attrs, 3)
@@ -2013,14 +2019,8 @@ func (suite *tieredStorageTestSuite) TestStreamDirMergesLocalAndCloudEntries() {
 	for _, attr := range attrs {
 		sizes[attr.Name] = attr.Size
 	}
-	if runtime.GOOS == "windows" {
-		// Directory metadata for an open file can lag behind writes on Windows.
-		suite.assert.Zero(sizes["local"])
-		suite.assert.EqualValues(len("cloud"), sizes["shared"])
-	} else {
-		suite.assert.EqualValues(len("local data"), sizes["local"])
-		suite.assert.EqualValues(len("local data"), sizes["shared"])
-	}
+	suite.assert.EqualValues(len("local data"), sizes["local"])
+	suite.assert.EqualValues(len("local data"), sizes["shared"])
 }
 
 func (suite *tieredStorageTestSuite) TestCreateAndDeleteLocalDirectory() {
@@ -2145,6 +2145,9 @@ func (suite *tieredStorageTestSuite) TestStreamDirSkipsCacheAndPrefersLocal() {
 		Handle: promoted, Offset: 10, Data: []byte(" and more"),
 	})
 	suite.Require().NoError(err)
+	suite.Require().NoError(
+		suite.tieredStorage.ReleaseFile(internal.ReleaseFileOptions{Handle: promoted}),
+	)
 
 	attrs := listDir(suite.T(), suite.tieredStorage, "")
 	sizes := map[string]int64{}
@@ -2152,17 +2155,10 @@ func (suite *tieredStorageTestSuite) TestStreamDirSkipsCacheAndPrefersLocal() {
 		sizes[attr.Name] = attr.Size
 	}
 	suite.assert.EqualValues(len("cloud data"), sizes["cached"])
-	if runtime.GOOS == "windows" {
-		// Directory metadata retains the pre-write size until the file closes.
-		suite.assert.EqualValues(len("cloud data"), sizes["promoted"])
-	} else {
-		suite.assert.EqualValues(len("cloud data and more"), sizes["promoted"])
-	}
-	for _, handle := range []*handlemap.Handle{cached, promoted} {
-		suite.Require().NoError(
-			suite.tieredStorage.ReleaseFile(internal.ReleaseFileOptions{Handle: handle}),
-		)
-	}
+	suite.assert.EqualValues(len("cloud data and more"), sizes["promoted"])
+	suite.Require().NoError(
+		suite.tieredStorage.ReleaseFile(internal.ReleaseFileOptions{Handle: cached}),
+	)
 }
 
 func TestDeleteDirOfflineChangesNothing(t *testing.T) {
