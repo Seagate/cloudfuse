@@ -162,7 +162,7 @@ func (q *lruQueue) evictDownTo(targetUsed int64) {
 
 	q.evictAll(names, false)
 	if usedAfter := q.size.Used(); float64(usedAfter) > q.maxSize*q.threshold {
-		log.Err(
+		log.Debug(
 			"lruQueue::evictDownTo : usage remains above high threshold after eviction (using %d, high threshold %.0f)",
 			usedAfter,
 			q.maxSize*q.threshold,
