@@ -908,6 +908,22 @@ func (suite *sizeTrackerTestSuite) TestConfigureDisplayCapacityExceedsBucketCapa
 	)
 }
 
+func (suite *sizeTrackerTestSuite) TestConfigureHardLimitWithLazyWrite() {
+	suite.cleanupTest()
+
+	cfg := fmt.Sprintf(
+		"lazy-write: true\nsize_tracker:\n  journal-name: %s\n  bucket-capacity-fallback: 10\n  hard-limit: true",
+		journal_test_name,
+	)
+	_ = config.ReadConfigFromReader(strings.NewReader(cfg))
+
+	st := NewSizeTrackerComponent()
+	suite.assert.ErrorContains(
+		st.Configure(true),
+		"hard-limit cannot be enabled with lazy-write",
+	)
+}
+
 func (suite *sizeTrackerTestSuite) TestStatFsUnsetDisplayCapacityUsesBucketFallback() {
 	suite.cleanupTest()
 
