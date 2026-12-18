@@ -286,6 +286,26 @@ Description: FUSE file system for interacting with S3 and Azure storage
 
 Package: cloudfuse
 Architecture: arm64
+Version: 2.5.2
+Priority: optional
+Section: utils
+Maintainer: Seagate Technology <cloudfuse@seagate.com>
+Installed-Size: 52716
+Depends: fuse, libfuse2, libc6 (>= 2.24)
+Filename: dists/stable/main/binary-arm64/cloudfuse_fuse2_2.5.2_linux_arm64.deb
+Size: 16762262
+MD5sum: 56cbea8f9f266fe30e5ec0f3cd4bfd8a
+SHA1: 480414539c0fff19a2f8557fef280a17799c3605
+SHA256: 82a5c2255fca1b38cfbd50a36657697e6d514bc397c68e07c5571961ddb73da7
+SHA512: cae7ccc067df8f529c3c608cc19624251b779468c99642888f56b191ff5940b1fefbf8728733c6ef55b39435ee7396924a0ccd8f636ff748ad7b8b66c19420c1
+Homepage: https://github.com/Seagate/cloudfuse
+Description: FUSE file system for interacting with S3 and Azure storage
+ Cloudfuse provides the ability to mount a cloud bucket in your local file
+ system. You can easily read and write to the cloud, and connect programs
+ on your computer to the cloud even if they're not cloud-aware.
+
+Package: cloudfuse
+Architecture: arm64
 Version: 2.0.0
 Priority: optional
 Section: utils
@@ -585,6 +605,26 @@ MD5sum: 90169188dbcffdc11fce88fe0ff6177a
 SHA1: 875c8db340eb1df8ad09c331a3681bad6d60dcd6
 SHA256: 68d5b700c02a8aa16062706150d1548e881a68974253deef386174807f114052
 SHA512: 07e3275c717f7a18b2a4df44f55439950bd1e5239c4376f6f6a7bdfba9fc9a31666fcae076c16f8e2c08b3d4cb14650b7e5b094715d3398aaf36a060abe43e44
+Homepage: https://github.com/Seagate/cloudfuse
+Description: FUSE file system for interacting with S3 and Azure storage
+ Cloudfuse provides the ability to mount a cloud bucket in your local file
+ system. You can easily read and write to the cloud, and connect programs
+ on your computer to the cloud even if they're not cloud-aware.
+
+Package: cloudfuse
+Architecture: arm64
+Version: 2.5.2
+Priority: optional
+Section: utils
+Maintainer: Seagate Technology <cloudfuse@seagate.com>
+Installed-Size: 52723
+Depends: fuse3, libfuse3-3 | libfuse3-4, libc6 (>= 2.24)
+Filename: dists/stable/main/binary-arm64/cloudfuse_fuse3_2.5.2_linux_arm64.deb
+Size: 16761512
+MD5sum: ce54b5e75ea23a6e12278d54088d56ef
+SHA1: 8ad788d88f4d4fb1bc756ef15ba2ad363856ff36
+SHA256: d538cf9f094dc70234a013e552c59d10b55de77e7afbc51aa79a8028a392ddd2
+SHA512: 02032ab69c27747fc3769103fd6e5f0bf0064ed2654d98ae809597930517c0f6becae4c3f48f3d122e8975c6850cc1a7035e723b1683b97e078737e3ac7a12fd
 Homepage: https://github.com/Seagate/cloudfuse
 Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file

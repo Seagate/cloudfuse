@@ -84,6 +84,7 @@ License: MIT
 
 Package: cloudfuse
 Architecture: amd64
+Architecture-Variant: amd64v1
 Version: 2.1.1
 Priority: optional
 Section: utils
@@ -101,11 +102,11 @@ Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
  system. You can easily read and write to the cloud, and connect programs
  on your computer to the cloud even if they're not cloud-aware.
-Architecture-Variant: amd64v1
 License: MIT
 
 Package: cloudfuse
 Architecture: amd64
+Architecture-Variant: amd64v1
 Version: 2.1.2
 Priority: optional
 Section: utils
@@ -123,11 +124,11 @@ Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
  system. You can easily read and write to the cloud, and connect programs
  on your computer to the cloud even if they're not cloud-aware.
-Architecture-Variant: amd64v1
 License: MIT
 
 Package: cloudfuse
 Architecture: amd64
+Architecture-Variant: amd64v1
 Version: 2.2.0
 Priority: optional
 Section: utils
@@ -145,10 +146,10 @@ Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
  system. You can easily read and write to the cloud, and connect programs
  on your computer to the cloud even if they're not cloud-aware.
-Architecture-Variant: amd64v1
 
 Package: cloudfuse
 Architecture: amd64
+Architecture-Variant: amd64v1
 Version: 2.3.0
 Priority: optional
 Section: utils
@@ -166,10 +167,10 @@ Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
  system. You can easily read and write to the cloud, and connect programs
  on your computer to the cloud even if they're not cloud-aware.
-Architecture-Variant: amd64v1
 
 Package: cloudfuse
 Architecture: amd64
+Architecture-Variant: amd64v1
 Version: 2.3.1
 Priority: optional
 Section: utils
@@ -187,7 +188,6 @@ Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
  system. You can easily read and write to the cloud, and connect programs
  on your computer to the cloud even if they're not cloud-aware.
-Architecture-Variant: amd64v1
 
 Package: cloudfuse
 Architecture: amd64
@@ -283,6 +283,26 @@ MD5sum: 8bee628501058672e8cfe93dd9aa0380
 SHA1: 29cd11daf441d77994363676b095c3467f46ab83
 SHA256: 74e1e4b332b843b84d1fd0e47b42a753a2672a71068dc58555f053cf45fa8da3
 SHA512: 72234cb05af7b29a48a93308bdc3cb899f6690257c61603483fcecc62aec3a869b47988a461bfb209b753d498fac1fc95336efc1eefdec68026fd5056b11be8a
+Homepage: https://github.com/Seagate/cloudfuse
+Description: FUSE file system for interacting with S3 and Azure storage
+ Cloudfuse provides the ability to mount a cloud bucket in your local file
+ system. You can easily read and write to the cloud, and connect programs
+ on your computer to the cloud even if they're not cloud-aware.
+
+Package: cloudfuse
+Architecture: amd64
+Version: 2.5.2
+Priority: optional
+Section: utils
+Maintainer: Seagate Technology <cloudfuse@seagate.com>
+Installed-Size: 56467
+Depends: fuse, libfuse2, libc6 (>= 2.24)
+Filename: dists/stable/main/binary-amd64/cloudfuse_fuse2_2.5.2_linux_amd64.deb
+Size: 18380708
+MD5sum: 97ace6f4ad0bf443fc3c99401eb1688a
+SHA1: 4112bda855e2c30bd5403fea7f17136a17b691ff
+SHA256: 286644d55cdd592c2d0dc45ea2a7ca23b1d1bc78c65f8670f9785f5967408705
+SHA512: 7f62e0987c3e2f155673c18df9beb8f6e0994ed91ecd38401559420240046bc29b8682329e3ae70e59f9bbd7bc81abc33b69237c0884ed6a2cdd42ebe6caaba8
 Homepage: https://github.com/Seagate/cloudfuse
 Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
@@ -396,6 +416,7 @@ License: MIT
 
 Package: cloudfuse
 Architecture: amd64
+Architecture-Variant: amd64v1
 Version: 2.1.1
 Priority: optional
 Section: utils
@@ -413,11 +434,11 @@ Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
  system. You can easily read and write to the cloud, and connect programs
  on your computer to the cloud even if they're not cloud-aware.
-Architecture-Variant: amd64v1
 License: MIT
 
 Package: cloudfuse
 Architecture: amd64
+Architecture-Variant: amd64v1
 Version: 2.1.2
 Priority: optional
 Section: utils
@@ -435,11 +456,11 @@ Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
  system. You can easily read and write to the cloud, and connect programs
  on your computer to the cloud even if they're not cloud-aware.
-Architecture-Variant: amd64v1
 License: MIT
 
 Package: cloudfuse
 Architecture: amd64
+Architecture-Variant: amd64v1
 Version: 2.2.0
 Priority: optional
 Section: utils
@@ -457,10 +478,10 @@ Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
  system. You can easily read and write to the cloud, and connect programs
  on your computer to the cloud even if they're not cloud-aware.
-Architecture-Variant: amd64v1
 
 Package: cloudfuse
 Architecture: amd64
+Architecture-Variant: amd64v1
 Version: 2.3.0
 Priority: optional
 Section: utils
@@ -478,10 +499,10 @@ Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
  system. You can easily read and write to the cloud, and connect programs
  on your computer to the cloud even if they're not cloud-aware.
-Architecture-Variant: amd64v1
 
 Package: cloudfuse
 Architecture: amd64
+Architecture-Variant: amd64v1
 Version: 2.3.1
 Priority: optional
 Section: utils
@@ -499,7 +520,6 @@ Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
  system. You can easily read and write to the cloud, and connect programs
  on your computer to the cloud even if they're not cloud-aware.
-Architecture-Variant: amd64v1
 
 Package: cloudfuse
 Architecture: amd64
@@ -595,6 +615,26 @@ MD5sum: 9805a3e91c8de4bbcdf80642af211e25
 SHA1: edcfc1591c6baf4e6adb41bcfe8b487cb38aa135
 SHA256: 97f73379828ee163e29296ac493ad147c56374283e70b424efa40513433797c0
 SHA512: 6e7f8d86b4b6792a278403ffdc06c13dcbc0e783ca04158a357bd7c879699f4e2a70b34dbf965859b581df2bb56aa64182c76b43e8d393c2c813cdf0d07520cd
+Homepage: https://github.com/Seagate/cloudfuse
+Description: FUSE file system for interacting with S3 and Azure storage
+ Cloudfuse provides the ability to mount a cloud bucket in your local file
+ system. You can easily read and write to the cloud, and connect programs
+ on your computer to the cloud even if they're not cloud-aware.
+
+Package: cloudfuse
+Architecture: amd64
+Version: 2.5.2
+Priority: optional
+Section: utils
+Maintainer: Seagate Technology <cloudfuse@seagate.com>
+Installed-Size: 56474
+Depends: fuse3, libfuse3-3 | libfuse3-4, libc6 (>= 2.24)
+Filename: dists/stable/main/binary-amd64/cloudfuse_fuse3_2.5.2_linux_amd64.deb
+Size: 18382024
+MD5sum: cf85e64939683592de1536fb5e70e3d3
+SHA1: 5c8a65d5cad48fabfb6bd33cdda658a23fdae5ca
+SHA256: 91f7a1d262325c1e6adbc7429acb0e27ffd5afdfa41a5ed80e5507a539f923fd
+SHA512: b815c70fcfaff58bc80efb94d18cd818f7f3a93aa736e848b2eba94f67620c4de653fffed874abaf4bd10b54512453c1c27c5ad0ef4a1441ac4041c95ae8b1fa
 Homepage: https://github.com/Seagate/cloudfuse
 Description: FUSE file system for interacting with S3 and Azure storage
  Cloudfuse provides the ability to mount a cloud bucket in your local file
