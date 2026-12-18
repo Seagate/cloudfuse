@@ -154,7 +154,7 @@ attr_cache:
 size_tracker:
   journal-name: <custom name for the size journal file. Default - generated from container/bucket name>
   bucket-capacity-fallback: <total bucket capacity in MB. Used by hard-limit. Must be at least libfuse.display-capacity-mb. Default - not set>
-  hard-limit: true|false <enforce bucket capacity; writes beyond capacity return ENOSPC. Default - false>
+  hard-limit: true|false <enforce bucket capacity; writes beyond capacity return ENOSPC. Incompatible with lazy-write. Default - false>
 
 # Distributed cache advanced configuration
 # See setup/baseConfig.yaml for the base distributed_cache options (e.g. discovery-endpoint).

@@ -128,10 +128,20 @@ func (st *SizeTracker) Configure(_ bool) error {
 	}
 
 	st.hardLimitEnabled = conf.HardLimit
-	if st.hardLimitEnabled && st.totalBucketCapacity == 0 {
-		log.Warn(
-			"SizeTracker::Configure : hard-limit enabled but bucket-capacity-fallback is not set",
-		)
+	if st.hardLimitEnabled {
+		var lazyWrite bool
+		_ = config.UnmarshalKey("lazy-write", &lazyWrite)
+		if lazyWrite {
+			log.Err("SizeTracker::Configure : hard-limit is incompatible with lazy-write")
+			return fmt.Errorf(
+				"Invalid configuration: size_tracker.hard-limit incompatible with lazy-write",
+			)
+		}
+		if st.totalBucketCapacity == 0 {
+			log.Warn(
+				"SizeTracker::Configure : hard-limit enabled but bucket-capacity-fallback is not set",
+			)
+		}
 	}
 
 	journalName := defaultJournalName
