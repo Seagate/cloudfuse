@@ -422,7 +422,7 @@ func (cl *Client) DeleteFile(ctx context.Context, name string) error {
 	// first check if the object exists
 	attr, err := cl.getFileAttr(ctx, name)
 	if err == syscall.ENOENT {
-		log.Err("Client::DeleteFile : %s does not exist", name)
+		log.Trace("Client::DeleteFile : %s does not exist", name)
 		return syscall.ENOENT
 	} else if err != nil {
 		log.Err(
@@ -644,7 +644,7 @@ func (cl *Client) getDirectoryAttr(ctx context.Context, dirName string) (*intern
 		}
 		// Markers are mandatory, so a missing marker means no directory.
 		if cl.Config.requireDirMarkers {
-			log.Err("Client::getDirectoryAttr : marker not found: %s", dirName)
+			log.Trace("Client::getDirectoryAttr : marker not found: %s", dirName)
 			return nil, syscall.ENOENT
 		}
 	}
@@ -659,7 +659,7 @@ func (cl *Client) getDirectoryAttr(ctx context.Context, dirName string) (*intern
 		return internal.CreateObjAttrDir(dirName), nil
 	}
 
-	log.Err("Client::getDirectoryAttr : not found: %s", dirName)
+	log.Trace("Client::getDirectoryAttr : not found: %s", dirName)
 	return nil, syscall.ENOENT
 }
 

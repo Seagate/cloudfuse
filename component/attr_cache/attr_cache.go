@@ -1220,7 +1220,7 @@ func (ac *AttrCache) GetAttr(options internal.GetAttrOptions) (*internal.ObjAttr
 		ac.markAncestorsInCloud(getParentDir(options.Name), time.Now())
 	case err == syscall.ENOENT:
 		// cache this entity not existing
-		log.Debug("AttrCache::GetAttr : %s Caching ENOENT from cloud", options.Name)
+		log.Trace("AttrCache::GetAttr : %s Caching ENOENT from cloud", options.Name)
 		ac.cacheLock.Lock()
 		defer ac.cacheLock.Unlock()
 		ac.cache.insert(insertOptions{
