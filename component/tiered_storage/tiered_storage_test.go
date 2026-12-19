@@ -2548,6 +2548,54 @@ func (suite *tieredStorageTestSuite) TestRenameFileNeverUploadedSucceeds() {
 	suite.assert.NoFileExists(filepath.Join(suite.fake_storage_path, "dst"))
 }
 
+func TestStatFsAddsDiskUsage(t *testing.T) {
+	t.Run("reduces free and avail within capacity", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		next := internal.NewMockComponent(ctrl)
+		tracker := newDiskUsageTracker(t.TempDir(), time.Hour)
+		tracker.Add(100 * 4096)
+
+		storage := &TieredStorage{diskUsage: tracker}
+		storage.SetNextComponent(next)
+		next.EXPECT().StatFs().Return(&common.Statfs_t{
+			Bsize:  4096,
+			Blocks: 1000,
+			Bfree:  800,
+			Bavail: 800,
+		}, true, nil)
+
+		stat, populated, err := storage.StatFs()
+		require.NoError(t, err)
+		assert.True(t, populated)
+		assert.Equal(t, uint64(1000), stat.Blocks)
+		assert.Equal(t, uint64(700), stat.Bfree)
+		assert.Equal(t, uint64(700), stat.Bavail)
+	})
+
+	t.Run("grows total blocks when usage exceeds free", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		next := internal.NewMockComponent(ctrl)
+		tracker := newDiskUsageTracker(t.TempDir(), time.Hour)
+		tracker.Add(100 * 4096)
+
+		storage := &TieredStorage{diskUsage: tracker}
+		storage.SetNextComponent(next)
+		next.EXPECT().StatFs().Return(&common.Statfs_t{
+			Bsize:  4096,
+			Blocks: 1000,
+			Bfree:  50,
+			Bavail: 50,
+		}, true, nil)
+
+		stat, populated, err := storage.StatFs()
+		require.NoError(t, err)
+		assert.True(t, populated)
+		assert.Equal(t, uint64(1050), stat.Blocks)
+		assert.Equal(t, uint64(0), stat.Bfree)
+		assert.Equal(t, uint64(0), stat.Bavail)
+	})
+}
+
 func TestRenameFileResetsMinAge(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctrl := gomock.NewController(t)

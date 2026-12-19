@@ -1709,9 +1709,24 @@ func (c *TieredStorage) FileUsed(name string) error {
 }
 
 func (c *TieredStorage) StatFs() (*common.Statfs_t, bool, error) {
-
 	statfs, populated, err := c.NextComponent().StatFs()
 	if populated {
+		if err == nil && statfs != nil && c.diskUsage != nil && statfs.Bsize > 0 {
+			if localBytes := c.diskUsage.Used(); localBytes > 0 {
+				localBlocks := uint64(localBytes) / uint64(statfs.Bsize)
+				if localBlocks <= statfs.Bfree {
+					statfs.Bfree -= localBlocks
+				} else {
+					statfs.Blocks += localBlocks - statfs.Bfree
+					statfs.Bfree = 0
+				}
+				if localBlocks <= statfs.Bavail {
+					statfs.Bavail -= localBlocks
+				} else {
+					statfs.Bavail = 0
+				}
+			}
+		}
 		return statfs, populated, err
 	}
 
