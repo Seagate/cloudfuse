@@ -335,6 +335,24 @@ func (suite *cacheMapTestSuite) TestLRUSkipsLocalOnlyDirs() {
 	suite.assert.Contains(c.cacheMap, "f2")
 }
 
+func (suite *cacheMapTestSuite) TestReinsertDirPreservesChildren() {
+	now := time.Now()
+	c := newCacheTreeMap(10)
+
+	child := c.insert(
+		insertOptions{attr: internal.CreateObjAttr("d/f", 1, now), exists: true, cachedAt: now},
+	)
+	later := now.Add(time.Second)
+	dir := c.insert(
+		insertOptions{attr: internal.CreateObjAttrDir("d"), exists: true, cachedAt: later},
+	)
+
+	suite.assert.Equal(later, dir.cachedAt)
+	suite.assert.Same(dir, child.parent)
+	suite.assert.Contains(dir.children, "f")
+	suite.assert.Nil(dir.leafElem)
+}
+
 func TestCacheMapTestSuite(t *testing.T) {
 	suite.Run(t, new(cacheMapTestSuite))
 }
