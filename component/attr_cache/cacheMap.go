@@ -212,7 +212,6 @@ func (value *attrCacheItem) exists() bool {
 	return !value.notExists
 }
 
-// TODO: don't return true for deleted files.
 func (value *attrCacheItem) isInCloud() bool {
 	return !value.notInCloud
 }
