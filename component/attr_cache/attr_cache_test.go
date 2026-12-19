@@ -127,16 +127,7 @@ func (suite *attrCacheTestSuite) assertDeleted(path string) {
 
 	cacheItem, found := suite.attrCache.cache.get(path)
 	suite.assert.True(found)
-	suite.assert.True(cacheItem.valid())
 	suite.assert.False(cacheItem.exists())
-}
-
-func (suite *attrCacheTestSuite) assertInvalid(path string) {
-	suite.T().Helper()
-
-	cacheItem, found := suite.attrCache.cache.get(path)
-	suite.assert.True(found)
-	suite.assert.False(cacheItem.valid())
 }
 
 func (suite *attrCacheTestSuite) assertUntouched(path string) {
@@ -146,7 +137,6 @@ func (suite *attrCacheTestSuite) assertUntouched(path string) {
 	suite.assert.True(found)
 	suite.assert.Equal(defaultSize, cacheItem.attr.Size)
 	suite.assert.EqualValues(defaultMode, cacheItem.attr.Mode)
-	suite.assert.True(cacheItem.valid())
 	suite.assert.True(cacheItem.exists())
 }
 
@@ -155,7 +145,6 @@ func (suite *attrCacheTestSuite) assertExists(path string) {
 
 	checkItem, found := suite.attrCache.cache.get(path)
 	suite.assert.True(found)
-	suite.assert.True(checkItem.valid())
 	suite.assert.True(checkItem.exists())
 }
 
@@ -164,7 +153,6 @@ func (suite *attrCacheTestSuite) assertInCloud(path string) {
 
 	checkItem, found := suite.attrCache.cache.get(path)
 	suite.assert.True(found)
-	suite.assert.True(checkItem.valid())
 	suite.assert.True(checkItem.exists())
 	suite.assert.True(checkItem.isInCloud())
 }
@@ -174,7 +162,6 @@ func (suite *attrCacheTestSuite) assertNotInCloud(path string) {
 
 	checkItem, found := suite.attrCache.cache.get(path)
 	suite.assert.True(found)
-	suite.assert.True(checkItem.valid())
 	suite.assert.True(checkItem.exists())
 	suite.assert.False(checkItem.isInCloud())
 }
@@ -190,7 +177,6 @@ func assertAttributesTransferred(
 	checkItem, found := suite.attrCache.cache.get(dstAttr.Path)
 	suite.assert.True(found)
 	suite.assert.True(checkItem.exists())
-	suite.assert.True(checkItem.valid())
 }
 
 // If next component changes the times of the attribute.
@@ -341,17 +327,45 @@ func (suite *attrCacheTestSuite) TestOldConfig() {
 	suite.assert.True(suite.attrCache.enableSymlinks)
 }
 
-// Tests max files config
-func (suite *attrCacheTestSuite) TestConfigMaxFiles() {
+// Tests max-size-mb config
+func (suite *attrCacheTestSuite) TestConfigMaxSizeMB() {
 	defer suite.cleanupTest()
 	suite.cleanupTest() // clean up the default attr cache generated
 	cacheTimeout := 1
-	maxFiles := 10
-	config := fmt.Sprintf("attr_cache:\n  timeout-sec: %d\n  max-files: %d", cacheTimeout, maxFiles)
-	suite.setupTestHelper(
-		config,
-	) // setup a new attr cache with a custom config (clean up will occur after the test as usual)
-	suite.assert.Equal(suite.attrCache.maxFiles, maxFiles)
+	maxSizeMB := 10
+	config := fmt.Sprintf(
+		"attr_cache:\n  timeout-sec: %d\n  max-size-mb: %d",
+		cacheTimeout,
+		maxSizeMB,
+	)
+	suite.setupTestHelper(config)
+	suite.assert.Equal(
+		int(uint32(maxSizeMB)*common.MbToBytes/estimatedEntryBytes),
+		suite.attrCache.maxFiles,
+	)
+}
+
+func (suite *attrCacheTestSuite) TestConfigDefaultMaxSize() {
+	minEntries := int(64 * common.MbToBytes / estimatedEntryBytes)
+	maxEntries := int(1024 * common.MbToBytes / estimatedEntryBytes)
+	suite.assert.GreaterOrEqual(suite.attrCache.maxFiles, minEntries)
+	suite.assert.LessOrEqual(suite.attrCache.maxFiles, maxEntries)
+}
+
+func (suite *attrCacheTestSuite) TestExpiredEntryRetainedForOffline() {
+	defer suite.cleanupTest()
+	suite.addPathToCache("stale")
+	item, found := suite.attrCache.cache.get("stale")
+	suite.Require().True(found)
+	item.cachedAt = time.Now().Add(-time.Duration(suite.attrCache.cacheTimeout+10) * time.Second)
+
+	opts := internal.GetAttrOptions{Name: "stale"}
+	cloudErr := common.NewCloudUnreachableError(errors.New("offline"))
+	suite.mock.EXPECT().GetAttr(opts).Return(nil, cloudErr)
+
+	attr, err := suite.attrCache.GetAttr(opts)
+	suite.assert.NotNil(attr)
+	suite.assert.ErrorIs(err, &common.CloudUnreachableError{})
 }
 
 func (suite *attrCacheTestSuite) TestConfigZero() {
@@ -558,7 +572,6 @@ func (suite *attrCacheTestSuite) TestStreamDirDoesNotExist() {
 					suite.assert.Equal(size, checkItem.attr.Size) // new size should be set
 					suite.assert.Equal(mode, checkItem.attr.Mode) // new mode should be set
 				}
-				suite.assert.True(checkItem.valid())
 				suite.assert.True(checkItem.exists())
 			}
 
@@ -675,7 +688,6 @@ func (suite *attrCacheTestSuite) TestStreamDirExists() {
 					suite.assert.Equal(size, checkItem.attr.Size) // new size should be set
 					suite.assert.Equal(mode, checkItem.attr.Mode) // new mode should be set
 				}
-				suite.assert.True(checkItem.valid())
 				suite.assert.True(checkItem.exists())
 			}
 
@@ -939,16 +951,15 @@ func (suite *attrCacheTestSuite) TestCommitData() {
 		},
 	}
 
-	entry, found := suite.attrCache.cache.get(path)
+	_, found = suite.attrCache.cache.get(path)
 	suite.assert.True(found)
-	suite.assert.True(entry.valid())
 
 	options := internal.CommitDataOptions{Name: path}
 	suite.mock.EXPECT().CommitData(options).Return(nil)
 
 	err := suite.attrCache.CommitData(options)
 	suite.assert.NoError(err)
-	suite.assert.False(entry.valid())
+	suite.assertNotInCache(path)
 	suite.assert.False(parentItem.listingComplete)
 	suite.assert.Nil(parentItem.listCache)
 }
@@ -1198,7 +1209,7 @@ func (suite *attrCacheTestSuite) TestSyncFile() {
 
 	err = suite.attrCache.SyncFile(options)
 	suite.assert.NoError(err)
-	suite.assertInvalid(path)
+	suite.assertNotInCache(path)
 }
 
 // Tests Sync Directory
@@ -1243,7 +1254,7 @@ func (suite *attrCacheTestSuite) TestSyncDir() {
 				if isDir {
 					suite.assertUntouched(truncatedPath)
 				} else {
-					suite.assertInvalid(truncatedPath)
+					suite.assertNotInCache(truncatedPath)
 				}
 			}
 			ab.PushBackList(ac) // ab and ac paths should be untouched
@@ -1430,7 +1441,6 @@ func (suite *attrCacheTestSuite) TestTruncateFile() {
 	suite.assert.True(found)
 	suite.assert.EqualValues(size, checkItem.attr.Size) // new size should be set
 	suite.assert.EqualValues(defaultMode, checkItem.attr.Mode)
-	suite.assert.True(checkItem.valid())
 	suite.assert.True(checkItem.exists())
 }
 
@@ -1467,9 +1477,7 @@ func (suite *attrCacheTestSuite) TestCopyFromFileDoesNotExist() {
 
 	err := suite.attrCache.CopyFromFile(options)
 	suite.assert.NoError(err)
-	_, found := suite.attrCache.cache.get(path)
-	suite.assert.True(found)
-	// GetAttr call will add this to the cache
+	suite.assertNotInCache(path)
 }
 
 func (suite *attrCacheTestSuite) TestCopyFromFileExists() {
@@ -1680,7 +1688,6 @@ func (suite *attrCacheTestSuite) TestGetAttrEnoentError() {
 			suite.assert.Nil(result)
 			checkItem, found := suite.attrCache.cache.get(truncatedPath)
 			suite.assert.True(found)
-			suite.assert.True(checkItem.valid())
 			suite.assert.False(checkItem.exists())
 			suite.assert.NotNil(checkItem.cachedAt)
 		})
@@ -1808,179 +1815,6 @@ func (suite *attrCacheTestSuite) TestCacheTimeout() {
 	suite.assert.NoError(err)
 }
 
-// Tests Cache Cleanup - expired entries are actually removed from cache map
-func (suite *attrCacheTestSuite) TestCacheCleanupExpiredEntries() {
-	defer suite.cleanupTest()
-	suite.cleanupTest() // clean up the default attr cache generated
-	cacheTimeout := 1
-	config := fmt.Sprintf("attr_cache:\n  timeout-sec: %d", cacheTimeout)
-	suite.setupTestHelper(config) // setup a new attr cache with a custom config
-	suite.assert.EqualValues(suite.attrCache.cacheTimeout, cacheTimeout)
-	suite.mock.EXPECT().CloudConnected().AnyTimes().Return(true)
-
-	path1 := "file1"
-	path2 := "file2"
-	options1 := internal.GetAttrOptions{Name: path1}
-	options2 := internal.GetAttrOptions{Name: path2}
-
-	// Initially, only the root entry should exist
-	suite.assert.Len(suite.attrCache.cache.cacheMap, 1)
-	_, rootPresent := suite.attrCache.cache.cacheMap[""]
-	suite.assert.True(rootPresent)
-
-	// Add two files to cache
-	suite.mock.EXPECT().
-		GetAttr(options1).
-		Return(getPathAttr(path1, defaultSize, fs.FileMode(defaultMode)), nil)
-	suite.mock.EXPECT().
-		GetAttr(options2).
-		Return(getPathAttr(path2, defaultSize, fs.FileMode(defaultMode)), nil)
-
-	_, err := suite.attrCache.GetAttr(options1)
-	suite.assert.NoError(err)
-	_, err = suite.attrCache.GetAttr(options2)
-	suite.assert.NoError(err)
-
-	// Add a nested directory with a child (both old/expired)
-	parentDir := "parentDir"
-	childFile := parentDir + "/childFile"
-	parentOptions := internal.GetAttrOptions{Name: parentDir}
-	childOptions := internal.GetAttrOptions{Name: childFile}
-
-	// Expect GetAttr calls for the directory and its child
-	suite.mock.EXPECT().GetAttr(parentOptions).Return(getDirPathAttr(parentDir), nil)
-	suite.mock.EXPECT().
-		GetAttr(childOptions).
-		Return(getPathAttr(childFile, defaultSize, fs.FileMode(defaultMode)), nil)
-
-	_, err = suite.attrCache.GetAttr(parentOptions)
-	suite.assert.NoError(err)
-	_, err = suite.attrCache.GetAttr(childOptions)
-	suite.assert.NoError(err)
-
-	// Verify items are in cache (plus root)
-	suite.assert.Len(
-		suite.attrCache.cache.cacheMap,
-		5,
-	) // root + file1 + file2 + parentDir + parentDir/childFile
-	suite.assertUntouched(path1)
-	suite.assertUntouched(path2)
-	suite.assertUntouched(childFile)
-
-	// Wait for cache timeout to expire, plus additional time for background cleanup to run
-	maxWait := time.Duration(cacheTimeout*2) * time.Second
-	waitInterval := 100 * time.Millisecond
-	waited := time.Duration(0)
-
-	for waited < maxWait {
-		suite.attrCache.cacheLock.RLock()
-		cacheSize := len(suite.attrCache.cache.cacheMap)
-		suite.attrCache.cacheLock.RUnlock()
-
-		// only root should remain
-		if cacheSize == 1 {
-			break
-		}
-
-		time.Sleep(waitInterval)
-		waited += waitInterval
-	}
-
-	// Verify that expired entries have been cleaned up, but root remains
-	suite.assert.Len(suite.attrCache.cache.cacheMap, 1)
-	suite.assert.NotContains(suite.attrCache.cache.cacheMap, path1)
-	suite.assert.NotContains(suite.attrCache.cache.cacheMap, path2)
-	suite.assert.NotContains(suite.attrCache.cache.cacheMap, parentDir)
-	suite.assert.NotContains(suite.attrCache.cache.cacheMap, childFile)
-	suite.assert.Contains(suite.attrCache.cache.cacheMap, "")
-}
-
-func (suite *attrCacheTestSuite) TestCacheCleanupExpiredEntriesOffline() {
-	defer suite.cleanupTest()
-	suite.cleanupTest() // clean up the default attr cache generated
-	cacheTimeout := 60
-	config := fmt.Sprintf("attr_cache:\n  timeout-sec: %d", cacheTimeout)
-	suite.setupTestHelper(config)
-	suite.assert.EqualValues(suite.attrCache.cacheTimeout, cacheTimeout)
-	suite.mock.EXPECT().CloudConnected().Return(false)
-
-	oldTime := time.Now().Add(
-		-(time.Duration(cacheTimeout) * time.Second) - time.Minute,
-	)
-	suite.addPathToCache("offline-file")
-	suite.addPathToCache("offline-dir/")
-
-	fileItem, found := suite.attrCache.cache.get("offline-file")
-	suite.assert.True(found)
-	fileItem.cachedAt = oldTime
-
-	dirItem, found := suite.attrCache.cache.get("offline-dir")
-	suite.assert.True(found)
-	dirItem.cachedAt = oldTime
-
-	suite.attrCache.cleanupExpiredEntries()
-
-	suite.assert.Contains(suite.attrCache.cache.cacheMap, "")
-	suite.assert.Contains(suite.attrCache.cache.cacheMap, "offline-file")
-	suite.assert.Contains(suite.attrCache.cache.cacheMap, "offline-dir")
-	child, found := suite.attrCache.cache.get("offline-file")
-	suite.assert.True(found)
-	suite.assert.Equal(oldTime, child.cachedAt)
-}
-
-func (suite *attrCacheTestSuite) TestCacheCleanupDuringBulkCaching() {
-	defer suite.cleanupTest()
-	suite.cleanupTest() // clean up the default attr cache generated
-	cacheTimeout := 1
-	config := fmt.Sprintf("attr_cache:\n  timeout-sec: %d", cacheTimeout)
-	suite.setupTestHelper(config) // setup a new attr cache with a custom config
-	suite.assert.EqualValues(suite.attrCache.cacheTimeout, cacheTimeout)
-	suite.mock.EXPECT().CloudConnected().AnyTimes().Return(true)
-
-	// Add some items to cache manually with old timestamps
-	path1 := "oldfile1"
-	path2 := "oldfile2"
-	oldTime := time.Now().Add(-time.Second * time.Duration(cacheTimeout+1))
-	suite.attrCache.cache.insert(insertOptions{
-		attr:     getPathAttr(path1, defaultSize, fs.FileMode(defaultMode)),
-		exists:   true,
-		cachedAt: oldTime,
-	})
-	suite.attrCache.cache.insert(insertOptions{
-		attr:     getPathAttr(path2, defaultSize, fs.FileMode(defaultMode)),
-		exists:   true,
-		cachedAt: oldTime,
-	})
-
-	// Verify both old items are in cache plus root
-	suite.assert.Len(suite.attrCache.cache.cacheMap, 3)
-
-	// Wait for cleanup to complete
-	maxWait := time.Duration(cacheTimeout*2) * time.Second
-	waitInterval := 100 * time.Millisecond
-	waited := time.Duration(0)
-
-	for waited < maxWait {
-		suite.attrCache.cacheLock.RLock()
-		cacheSize := len(suite.attrCache.cache.cacheMap)
-		suite.attrCache.cacheLock.RUnlock()
-
-		// only root should remain
-		if cacheSize == 1 {
-			break
-		}
-
-		time.Sleep(waitInterval)
-		waited += waitInterval
-	}
-
-	// Verify that expired entries have been cleaned up, but root remains
-	suite.assert.Len(suite.attrCache.cache.cacheMap, 1)
-	suite.assert.NotContains(suite.attrCache.cache.cacheMap, path1)
-	suite.assert.NotContains(suite.attrCache.cache.cacheMap, path2)
-	suite.assert.Contains(suite.attrCache.cache.cacheMap, "")
-}
-
 // Tests CreateLink
 func (suite *attrCacheTestSuite) TestCreateLink() {
 	defer suite.cleanupTest()
@@ -2063,7 +1897,6 @@ func (suite *attrCacheTestSuite) TestChmod() {
 
 			suite.assert.Equal(defaultSize, checkItem.attr.Size)
 			suite.assert.Equal(mode, checkItem.attr.Mode) // new mode should be set
-			suite.assert.True(checkItem.valid())
 			suite.assert.True(checkItem.exists())
 		})
 	}

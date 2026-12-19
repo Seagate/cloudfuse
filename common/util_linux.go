@@ -185,6 +185,15 @@ func GetFreeRam() (uint64, error) {
 	return sysinfo.Freeram * uint64(sysinfo.Unit), nil
 }
 
+// TotalMemoryBytes returns total physical RAM in bytes, or 0 on error.
+func TotalMemoryBytes() uint64 {
+	var sysinfo unix.Sysinfo_t
+	if err := unix.Sysinfo(&sysinfo); err != nil {
+		return 0
+	}
+	return uint64(sysinfo.Totalram) * uint64(sysinfo.Unit)
+}
+
 // List all mount points which were mounted using cloudfuse
 func ListMountPoints() ([]string, error) {
 	file, err := os.Open("/etc/mtab")
