@@ -45,8 +45,16 @@ import (
 	"github.com/Seagate/cloudfuse/internal/handlemap"
 )
 
-// By default attr cache is valid for 120 seconds
-const defaultAttrCacheTimeout uint32 = (120)
+const (
+	defaultAttrCacheTimeout uint32 = 120
+	estimatedEntryBytes     uint32 = 1024
+)
+
+// defaultMaxSizeMB returns 5% of total system RAM in MB, clamped to [64, 1024].
+func defaultMaxSizeMB() uint32 {
+	totalMB := uint32(common.TotalMemoryBytes() / common.MbToBytes)
+	return min(max(totalMB*5/100, 64), 1024)
+}
 
 // Common structure for AttrCache Component
 type AttrCache struct {
@@ -56,10 +64,7 @@ type AttrCache struct {
 	enableSymlinks bool
 	maxFiles       int
 	cache          *cacheTreeMap
-	cacheLock      sync.RWMutex
-	cleanupDone    chan bool
-	cleanupCtx     context.Context
-	cleanupStop    context.CancelFunc
+	cacheLock      sync.Mutex
 
 	dirPrefetchThreshold uint32
 }
@@ -72,18 +77,13 @@ type AttrCacheOptions struct {
 	// hidden option for backward compatibility
 	NoSymlinks bool `config:"no-symlinks" yaml:"no-symlinks,omitempty"`
 
-	//maximum file attributes overall to be cached
-	MaxFiles int `config:"max-files" yaml:"max-files,omitempty"`
+	MaxSizeMB uint32 `config:"max-size-mb" yaml:"max-size-mb,omitempty"`
 
 	// support v1
 	CacheOnList bool `config:"cache-on-list"`
 }
 
 const compName = "attr_cache"
-
-// caching only first 5 mil files by default
-// caching more means increased memory usage of the process
-const defaultMaxFiles = 5000000 // 5 million max files overall to be cached
 
 // number of cache misses in one directory that triggers listing one page of it
 // 12 Head Objects requests is about 1 ListObjectsV2 cost via the AWS API. So
@@ -112,30 +112,15 @@ func (ac *AttrCache) Priority() internal.ComponentPriority {
 // Start : Pipeline calls this method to start the component functionality
 //
 //	this shall not block the call otherwise pipeline will not start
-func (ac *AttrCache) Start(ctx context.Context) error {
+func (ac *AttrCache) Start(_ context.Context) error {
 	log.Trace("AttrCache::Start : Starting component %s", ac.Name())
-
-	// AttrCache : start code goes here
 	ac.cache = newCacheTreeMap(ac.maxFiles)
-
-	// Start background cleanup goroutine
-	ac.cleanupCtx, ac.cleanupStop = context.WithCancel(ctx)
-	ac.cleanupDone = make(chan bool)
-	go ac.backgroundCleanup()
-
 	return nil
 }
 
 // Stop : Stop the component functionality and kill all threads started
 func (ac *AttrCache) Stop() error {
 	log.Trace("AttrCache::Stop : Stopping component %s", ac.Name())
-
-	// Stop the background cleanup goroutine
-	if ac.cleanupStop != nil {
-		ac.cleanupStop()
-		<-ac.cleanupDone // Wait for cleanup goroutine to finish
-	}
-
 	return nil
 }
 
@@ -146,6 +131,7 @@ func (ac *AttrCache) GenConfig() string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "\n%s:", ac.Name())
 	fmt.Fprintf(&sb, "\n  timeout-sec: %v", defaultAttrCacheTimeout)
+	fmt.Fprintf(&sb, "\n  max-size-mb: %v", defaultMaxSizeMB())
 
 	return sb.String()
 }
@@ -176,11 +162,11 @@ func (ac *AttrCache) Configure(_ bool) error {
 		ac.cacheOnList = !conf.NoCacheOnList
 	}
 
-	if config.IsSet(compName + ".max-files") {
-		ac.maxFiles = conf.MaxFiles
-	} else {
-		ac.maxFiles = defaultMaxFiles
+	maxSizeMB := defaultMaxSizeMB()
+	if config.IsSet(compName+".max-size-mb") && conf.MaxSizeMB > 0 {
+		maxSizeMB = conf.MaxSizeMB
 	}
+	ac.maxFiles = int(maxSizeMB * common.MbToBytes / estimatedEntryBytes)
 
 	if config.IsSet(compName+".no-symlinks") && !config.IsSet(compName+".enable-symlinks") {
 		ac.enableSymlinks = !conf.NoSymlinks
@@ -201,10 +187,11 @@ func (ac *AttrCache) Configure(_ bool) error {
 	return nil
 }
 
-// OnConfigChange : If component has registered, on config file change this method is called
+// OnConfigChange : Runtime attr_cache reconfiguration is unsupported; restart required.
 func (ac *AttrCache) OnConfigChange() {
-	log.Trace("AttrCache::OnConfigChange : %s", ac.Name())
-	_ = ac.Configure(true)
+	log.Warn(
+		"AttrCache::OnConfigChange : config change ignored; restart required to apply attr_cache settings",
+	)
 }
 
 // Helper Methods
@@ -238,17 +225,17 @@ func getParentDir(childPath string) string {
 	return parentDir
 }
 
-// mark file entries under a directory invalid
+// remove file entries under a directory from the cache
 func (ac *AttrCache) invalidateDirectory(path string) {
 	item, found := ac.cache.get(path)
-	if !found || !item.valid() {
-		log.Warn("AttrCache::invalidateDirectory : %s entry not found or already invalid", path)
+	if !found {
+		log.Warn("AttrCache::invalidateDirectory : %s entry not found", path)
 		return
 	}
 
 	for _, childItem := range item.children {
 		if !childItem.attr.IsDir() {
-			childItem.invalidate()
+			ac.cache.evictLeaf(childItem)
 		} else {
 			ac.invalidateDirectory(childItem.attr.Path)
 		}
@@ -346,81 +333,6 @@ func (ac *AttrCache) touchParentDirTimes(
 	}
 }
 
-// backgroundCleanup: runs in a separate goroutine to periodically clean up expired entries
-func (ac *AttrCache) backgroundCleanup() {
-	defer close(ac.cleanupDone)
-
-	// Ensure minimum interval to prevent panic with NewTicker.
-	// Note: `cacheTimeout` is immutable post-start and should not be modified during runtime.
-	interval := time.Duration(ac.cacheTimeout) * time.Second
-	if interval <= 0 {
-		interval = time.Second // Use 1 second as minimum interval
-	}
-
-	// Create ticker based on cache timeout interval
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ac.cleanupCtx.Done():
-			log.Trace("AttrCache::backgroundCleanup : Stopping background cleanup")
-			return
-		case <-ticker.C:
-			ac.cleanupExpiredEntries()
-		}
-	}
-}
-
-// cleanupExpiredEntries: removes expired entries from the cache map
-// This runs in a background goroutine to prevent memory leaks
-func (ac *AttrCache) cleanupExpiredEntries() {
-	// do not cleanup when offline
-	if !ac.NextComponent().CloudConnected() {
-		return
-	}
-	// First pass: collect keys to delete under read lock to minimize write lock duration
-	var keysToDelete []string
-
-	ac.cacheLock.RLock()
-	for path, item := range ac.cache.cacheMap {
-		// Never delete the root entry
-		if path == "" {
-			continue
-		}
-		// Check if entry has exceeded the cache timeout
-		if time.Since(item.cachedAt).Seconds() >= float64(ac.cacheTimeout) {
-			keysToDelete = append(keysToDelete, path)
-		}
-	}
-	ac.cacheLock.RUnlock()
-
-	// sort keysToDelete in reverse order to delete children before parents
-	slices.SortFunc(keysToDelete, func(a, b string) int {
-		return strings.Compare(b, a)
-	})
-
-	// Second pass: delete expired entries under write lock, re-checking expiration
-	if len(keysToDelete) > 0 {
-		ac.cacheLock.Lock()
-		for _, path := range keysToDelete {
-			// Re-check if entry still exists, has no children, and is still expired
-			if item, found := ac.cache.cacheMap[path]; found && len(item.children) == 0 {
-				if time.Since(item.cachedAt).Seconds() >= float64(ac.cacheTimeout) {
-					if item.exists() {
-						item.invalidate()
-					}
-					if item.parent != nil {
-						delete(item.parent.children, item.attr.Name)
-					}
-					delete(ac.cache.cacheMap, path)
-				}
-			}
-		}
-		ac.cacheLock.Unlock()
-	}
-}
-
 // ------------------------- Methods implemented by this component -------------------------------------------
 // CreateDir: Insert the directory item into cache.
 func (ac *AttrCache) CreateDir(options internal.CreateDirOptions) error {
@@ -450,20 +362,11 @@ func (ac *AttrCache) CreateDir(options internal.CreateDirOptions) error {
 			exists:   true,
 			cachedAt: currentTime,
 		})
-		// insert returns nil when entries are maxed out
-		if dirAttrCacheItem != nil {
-			// update flag for tracking directory existence
-			dirAttrCacheItem.markInCloud(false)
-			// this is a new directory, so we have a complete (empty) listing for it
-			dirAttrCacheItem.listingComplete = true
-		}
-		// if this is a new entry, update the parent directory timestamps
+		dirAttrCacheItem.markInCloud(false)
+		dirAttrCacheItem.listingComplete = true
 		if err == nil {
-			ac.touchParentDirTimes(options.Name, currentTime)
-		}
-		// if returning success, update the mode
-		if err == nil && dirAttrCacheItem != nil {
 			dirAttrCacheItem.setMode(options.Mode)
+			ac.touchParentDirTimes(options.Name, currentTime)
 		}
 	}
 	return err
@@ -496,8 +399,8 @@ func (ac *AttrCache) addDirsNotInCloudToListing(
 	pathList []*internal.ObjAttr,
 ) ([]*internal.ObjAttr, int) {
 	numAdded := 0
-	ac.cacheLock.RLock()
-	defer ac.cacheLock.RUnlock()
+	ac.cacheLock.Lock()
+	defer ac.cacheLock.Unlock()
 
 	dir, found := ac.cache.get(listPath)
 	if !found || !dir.exists() {
@@ -555,7 +458,7 @@ func (ac *AttrCache) StreamDir(
 			nextToken = cachedToken
 		} else {
 			// return a complete listing from the tree (if the token is empty)
-			ac.cacheLock.RLock()
+			ac.cacheLock.Lock()
 			entry, found := ac.cache.get(options.Name)
 			if options.Token == "" && found && entry.listingComplete {
 				pathList = make([]*internal.ObjAttr, 0, len(entry.children))
@@ -568,7 +471,7 @@ func (ac *AttrCache) StreamDir(
 				// the cloud is unavailable, and we have nothing to provide
 				err = common.NewNoCachedDataError(err)
 			}
-			ac.cacheLock.RUnlock()
+			ac.cacheLock.Unlock()
 		}
 	}
 	// values should be returned in ascending order by key, without duplicates
@@ -586,15 +489,8 @@ func (ac *AttrCache) StreamDir(
 			return a.Path == b.Path
 		},
 	)
-	// cache the listing (if there was no error)
 	if err == nil {
-		// record when the directory was listed, an up to what token
-		// this will allow us to serve directory listings from this cache
 		ac.cacheListSegment(pathList, options.Name, options.Token, nextToken)
-		// if the listing is complete, record the fact that we have a complete listing
-		if ac.cacheOnList && nextToken == "" {
-			ac.markListingComplete(options.Name)
-		}
 	} else {
 		log.Err("AttrCache::StreamDir : %s encountered error [%v]", options.Name, err)
 	}
@@ -613,9 +509,8 @@ func (ac *AttrCache) fetchCachedDirList(
 	if !ac.cacheOnList {
 		return nil, "", fmt.Errorf("cache on list is disabled")
 	}
-	// start accessing the cache
-	ac.cacheLock.RLock()
-	defer ac.cacheLock.RUnlock()
+	ac.cacheLock.Lock()
+	defer ac.cacheLock.Unlock()
 	// get directory cache item
 	listDirCache, found := ac.cache.get(path)
 	if !found {
@@ -674,51 +569,37 @@ func (ac *AttrCache) cacheAttributes(pathList []*internal.ObjAttr, listDirPath s
 	log.Trace("AttrCache::cacheAttributes : %s cached %d items", listDirPath, len(pathList))
 }
 
-// cacheListSegment : On dir listing cache the listing
-// this will lock and release the mutex for writing
+// cacheListSegment caches a directory listing page and marks the listing complete on the final page.
 func (ac *AttrCache) cacheListSegment(
 	pathList []*internal.ObjAttr,
 	listDirPath string,
 	token, nextToken string,
 ) {
-	// Check whether or not we are supposed to cache on list
 	if !ac.cacheOnList {
 		return
 	}
-	// Putting time.Now() inside a loop is heavy as for each item we will do a kernel call to get current time
-	// If there are millions of blobs then cost of this is very high.
 	currTime := time.Now()
 	ac.cacheLock.Lock()
 	defer ac.cacheLock.Unlock()
-	// record when the directory was listed, an up to what token
-	// this will allow us to serve directory listings from this cache
+
 	listDirItem, found := ac.cache.get(listDirPath)
-	if !found {
-		log.Err("AttrCache::cacheListSegment : %s directory not found in cache", listDirPath)
+	if !found || (token != "" && listDirItem.listCache == nil) {
 		return
-	}
-	newListCacheSegment := listCacheSegment{
-		entries:   pathList,
-		nextToken: nextToken,
-		cachedAt:  currTime,
 	}
 	if listDirItem.listCache == nil {
 		listDirItem.listCache = make(map[string]listCacheSegment)
 	}
-	// add the new entry
-	listDirItem.listCache[token] = newListCacheSegment
+	listDirItem.listCache[token] = listCacheSegment{
+		entries:   pathList,
+		nextToken: nextToken,
+		cachedAt:  currTime,
+	}
+	if nextToken == "" {
+		listDirItem.listingComplete = true
+		listDirItem.cachedAt = currTime
+	}
 	log.Trace("AttrCache::cacheListSegment : %s cached list entries \"%s\"-\"%s\" (%d items)",
 		listDirPath, token, nextToken, len(pathList))
-}
-
-func (ac *AttrCache) markListingComplete(listDirPath string) {
-	ac.cacheLock.Lock()
-	defer ac.cacheLock.Unlock()
-	listDirItem, found := ac.cache.get(listDirPath)
-	if found {
-		listDirItem.listingComplete = true
-		listDirItem.cachedAt = time.Now()
-	}
 }
 
 // IsDirEmpty: Whether or not the directory is empty
@@ -726,7 +607,7 @@ func (ac *AttrCache) IsDirEmpty(options internal.IsDirEmptyOptions) bool {
 	log.Trace("AttrCache::IsDirEmpty : %s", options.Name)
 
 	// Is the directory in our cache?
-	ac.cacheLock.RLock()
+	ac.cacheLock.Lock()
 	item, found := ac.cache.get(options.Name)
 	// Check if the cached directory is empty or not
 	hasChildren := false
@@ -737,7 +618,7 @@ func (ac *AttrCache) IsDirEmpty(options internal.IsDirEmptyOptions) bool {
 			}
 		}
 	}
-	ac.cacheLock.RUnlock()
+	ac.cacheLock.Unlock()
 	// If the directory does not exist in the attribute cache then let the next component answer
 	if !found || !item.exists() {
 		log.Debug(
@@ -803,13 +684,9 @@ func (ac *AttrCache) CreateFile(options internal.CreateFileOptions) (*handlemap.
 
 	if err == nil {
 		currentTime := time.Now()
-		// TODO: the cache locks are used incorrectly here
-		// They routinely lock the cache for reading, but then write to it
 		ac.cacheLock.Lock()
 		defer ac.cacheLock.Unlock()
-		// record that the parent directory tree contains at least one object
 		ac.markAncestorsInCloud(getParentDir(options.Name), currentTime)
-		// add new entry
 		newFileAttr := internal.CreateObjAttr(options.Name, 0, currentTime)
 		newFileEntry := ac.cache.insert(insertOptions{
 			attr:     newFileAttr,
@@ -856,11 +733,8 @@ func (ac *AttrCache) DeleteFile(options internal.DeleteFileOptions) error {
 		ac.cacheLock.Lock()
 		defer ac.cacheLock.Unlock()
 		toBeDeleted, found := ac.cache.get(options.Name)
-		if !found || !toBeDeleted.valid() {
-			log.Warn(
-				"AttrCache::DeleteFile : %s no valid entry found. Adding entry...",
-				options.Name,
-			)
+		if !found {
+			log.Warn("AttrCache::DeleteFile : %s entry not found. Adding entry...", options.Name)
 			// add deleted file entry
 			attr := internal.CreateObjAttr(options.Name, 0, deletionTime)
 			toBeDeleted = ac.cache.insert(insertOptions{
@@ -970,7 +844,6 @@ func (ac *AttrCache) WriteFile(options *internal.WriteFileOptions) (int, error) 
 		modifiedEntry, found := ac.cache.get(options.Handle.Path)
 		if !found || !modifiedEntry.exists() {
 			log.Warn("AttrCache::WriteFile : %s replacing missing cache entry", options.Handle.Path)
-			// replace the missing entry
 			modifiedAttr := internal.CreateObjAttr(options.Handle.Path, newSize, modifyTime)
 			modifiedEntry = ac.cache.insert(insertOptions{
 				attr:     modifiedAttr,
@@ -998,7 +871,6 @@ func (ac *AttrCache) TruncateFile(options internal.TruncateFileOptions) error {
 		truncatedItem, found := ac.cache.get(options.Name)
 		if !found || !truncatedItem.exists() {
 			log.Warn("AttrCache::TruncateFile : %s replacing missing cache entry", options.Name)
-			// replace the missing entry
 			truncatedAttr := internal.CreateObjAttr(options.Name, options.NewSize, modifyTime)
 			truncatedItem = ac.cache.insert(insertOptions{
 				attr:     truncatedAttr,
@@ -1021,7 +893,7 @@ func (ac *AttrCache) CopyToFile(options internal.CopyToFileOptions) error {
 		defer ac.cacheLock.Unlock()
 		entry, found := ac.cache.get(options.Name)
 		if found && entry.exists() {
-			entry.invalidate()
+			ac.cache.evictLeaf(entry)
 		}
 	}
 	return err
@@ -1069,7 +941,7 @@ func (ac *AttrCache) CopyFromFile(options internal.CopyFromFileOptions) error {
 			log.Err("AttrCache::CopyFromFile : %s Can't stat local file: %s", options.Name, statErr)
 			entry, found := ac.cache.get(options.Name)
 			if found {
-				entry.invalidate()
+				ac.cache.evictLeaf(entry)
 			} else if parent, found := ac.cache.get(getParentDir(options.Name)); found && parent.exists() {
 				parent.listCache = nil
 				parent.listingComplete = false
@@ -1097,7 +969,7 @@ func (ac *AttrCache) SyncFile(options internal.SyncFileOptions) error {
 		defer ac.cacheLock.Unlock()
 		toBeInvalid, found := ac.cache.get(options.Handle.Path)
 		if found {
-			toBeInvalid.invalidate()
+			ac.cache.evictLeaf(toBeInvalid)
 		}
 	}
 	return err
@@ -1122,10 +994,10 @@ func (ac *AttrCache) lookupAttr(name string) (*internal.ObjAttr, bool, *attrCach
 	respondFromCache := false
 	var attrFromCache *internal.ObjAttr
 	var errFromCache error
-	ac.cacheLock.RLock()
-	defer ac.cacheLock.RUnlock()
+	ac.cacheLock.Lock()
+	defer ac.cacheLock.Unlock()
 	value, found := ac.cache.get(name)
-	if found && value.valid() {
+	if found {
 		// record cache response
 		if !value.exists() {
 			errFromCache = syscall.ENOENT
@@ -1161,9 +1033,9 @@ func (ac *AttrCache) lookupAttr(name string) (*internal.ObjAttr, bool, *attrCach
 
 // prefetchDirPage lists the next page of dir, to cache the attributes of its entries
 func (ac *AttrCache) prefetchDirPage(dir *attrCacheItem) {
-	ac.cacheLock.RLock()
+	ac.cacheLock.Lock()
 	token, start := dir.prefetchToken, dir.prefetchStart
-	ac.cacheLock.RUnlock()
+	ac.cacheLock.Unlock()
 	// restart a stale chain, so the oldest listed entries don't outlive the directory's listing
 	if token != "" && time.Since(start) >= time.Duration(ac.cacheTimeout)*time.Second {
 		token = ""
@@ -1282,7 +1154,7 @@ func (ac *AttrCache) FlushFile(options internal.FlushFileOptions) error {
 		defer ac.cacheLock.Unlock()
 		toBeInvalid, found := ac.cache.get(options.Handle.Path)
 		if found {
-			toBeInvalid.invalidate()
+			ac.cache.evictLeaf(toBeInvalid)
 		} else if parent, found := ac.cache.get(getParentDir(options.Handle.Path)); found && parent.exists() {
 			parent.listCache = nil
 			parent.listingComplete = false
@@ -1333,7 +1205,7 @@ func (ac *AttrCache) CommitData(options internal.CommitDataOptions) error {
 
 		entry, found := ac.cache.get(options.Name)
 		if found {
-			entry.invalidate()
+			ac.cache.evictLeaf(entry)
 		} else if parent, found := ac.cache.get(getParentDir(options.Name)); found && parent.exists() {
 			parent.listCache = nil
 			parent.listingComplete = false

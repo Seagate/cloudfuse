@@ -26,6 +26,7 @@
 package attr_cache
 
 import (
+	"container/list"
 	"os"
 	"sync/atomic"
 	"time"
@@ -39,7 +40,6 @@ import (
 const (
 	AttrFlagUnknown uint64 = iota
 	AttrFlagExists
-	AttrFlagValid
 	// when using S3, directories with no objects are not represented in cloud storage
 	AttrFlagNotInCloud
 )
@@ -59,6 +59,7 @@ type attrCacheItem struct {
 	attrFlag  common.BitMap64
 	children  map[string]*attrCacheItem
 	parent    *attrCacheItem
+	leafElem  *list.Element
 
 	listingComplete bool
 	prefetchMisses  atomic.Uint32 // misses since the last prefetch
@@ -68,9 +69,9 @@ type attrCacheItem struct {
 
 // all cache entries are organized into this structure
 type cacheTreeMap struct {
-	cacheMap  map[string]*attrCacheItem
-	cacheTree *attrCacheItem
-	maxFiles  int
+	cacheMap map[string]*attrCacheItem
+	leaves   *list.List // evictable leaf items ordered MRU (front) to LRU (back)
+	maxFiles int
 }
 
 // type passed to insert
@@ -83,18 +84,13 @@ type insertOptions struct {
 
 // initialize the cache data structure
 func newCacheTreeMap(maxFiles int) *cacheTreeMap {
-	// initialize map
-	cacheMap := make(map[string]*attrCacheItem)
-	// create tree root node
-	rootAttr := internal.CreateObjAttrDir("")
-	rootNode := newAttrCacheItem(rootAttr, true, time.Now())
-	// add to cacheMap
-	cacheMap[""] = rootNode
-	// build struct
+	cacheMap := map[string]*attrCacheItem{
+		"": newAttrCacheItem(internal.CreateObjAttrDir(""), true, time.Now()),
+	}
 	return &cacheTreeMap{
-		cacheMap:  cacheMap,
-		cacheTree: rootNode,
-		maxFiles:  maxFiles,
+		cacheMap: cacheMap,
+		leaves:   list.New(),
+		maxFiles: maxFiles,
 	}
 }
 
@@ -104,27 +100,23 @@ func newAttrCacheItem(attr *internal.ObjAttr, exists bool, cachedAt time.Time) *
 		attrFlag: 0,
 		cachedAt: cachedAt,
 	}
-	item.attrFlag.Set(AttrFlagValid)
 	if exists {
 		item.attrFlag.Set(AttrFlagExists)
 	}
 	return item
 }
 
-// return the attrCacheItem matching the given path
+// get returns the cached item for path, promoting leaf entries to MRU.
 func (ctm *cacheTreeMap) get(path string) (item *attrCacheItem, found bool) {
-	path = internal.TruncateDirName(path)
-	// get the entry from the map
-	item, found = ctm.cacheMap[path]
+	item, found = ctm.cacheMap[internal.TruncateDirName(path)]
+	if found && item.leafElem != nil {
+		ctm.leaves.MoveToFront(item.leafElem)
+	}
 	return item, found
 }
 
 // insert a new attrCacheItem and return a handle to it
 func (ctm *cacheTreeMap) insert(options insertOptions) *attrCacheItem {
-	if len(ctm.cacheMap) >= ctm.maxFiles {
-		// cache is full
-		return nil
-	}
 	if options.attr == nil {
 		return nil
 	}
@@ -132,11 +124,9 @@ func (ctm *cacheTreeMap) insert(options insertOptions) *attrCacheItem {
 		log.Warn("AttrCache::insert : Attempted to insert root directory")
 		return nil
 	}
-	// create the new record
 	newItem := newAttrCacheItem(options.attr, options.exists, options.cachedAt)
-	// insert it (recursively)
 	ctm.insertItem(newItem, options.fromDirList)
-	// return a handle to it
+	ctm.evictIfNeeded()
 	return newItem
 }
 
@@ -160,6 +150,11 @@ func (ctm *cacheTreeMap) insertItem(newItem *attrCacheItem, fromDirList bool) {
 	if !fromDirList && newItem.exists() {
 		parentItem.listCache = nil
 	}
+	// update LRU
+	ctm.removeLeaf(parentItem)
+	oldItem, _ := ctm.cacheMap[path]
+	ctm.removeLeaf(oldItem)
+	newItem.leafElem = ctm.leaves.PushFront(newItem)
 	// add the new item to the tree and the map
 	if parentItem.children == nil {
 		parentItem.children = make(map[string]*attrCacheItem)
@@ -168,32 +163,61 @@ func (ctm *cacheTreeMap) insertItem(newItem *attrCacheItem, fromDirList bool) {
 	ctm.cacheMap[path] = newItem
 }
 
+func (ctm *cacheTreeMap) removeLeaf(item *attrCacheItem) {
+	if item != nil && item.leafElem != nil {
+		ctm.leaves.Remove(item.leafElem)
+		item.leafElem = nil
+	}
+}
+
+// evictIfNeeded evicts LRU leaf entries until entry count <= maxFiles.
+func (ctm *cacheTreeMap) evictIfNeeded() {
+	for e := ctm.leaves.Back(); e != nil && len(ctm.cacheMap) > ctm.maxFiles; {
+		prev := e.Prev()
+		if item := e.Value.(*attrCacheItem); item.isInCloud() {
+			ctm.evictLeaf(item)
+		}
+		e = prev
+	}
+}
+
+func (ctm *cacheTreeMap) evictLeaf(victim *attrCacheItem) {
+	ctm.removeLeaf(victim)
+	delete(ctm.cacheMap, internal.TruncateDirName(victim.attr.Path))
+	parent := victim.parent
+	if parent == nil {
+		return
+	}
+	if victim.exists() {
+		parent.listCache = nil
+		parent.listingComplete = false
+	}
+	delete(parent.children, victim.attr.Name)
+	if !parent.isRoot() && len(parent.children) == 0 {
+		parent.leafElem = ctm.leaves.PushBack(parent)
+	}
+}
+
 func (ctm *cacheTreeMap) getCachedParent(name string) (*attrCacheItem, bool) {
 	if name == "" {
 		return nil, false
 	}
 	parent := getParentDir(name)
 	item, found := ctm.get(parent)
-	if !found || !item.valid() {
+	if !found {
 		// drill up recursively
 		return ctm.getCachedParent(parent)
 	}
 	return item, found
 }
 
-func (value *attrCacheItem) valid() bool {
-	return value.attrFlag.IsSet(AttrFlagValid)
-}
-
 func (value *attrCacheItem) exists() bool {
-	return value.valid() && value.attrFlag.IsSet(AttrFlagExists)
+	return value.attrFlag.IsSet(AttrFlagExists)
 }
 
 // TODO: don't return true for deleted files.
 func (value *attrCacheItem) isInCloud() bool {
-	isObject := !value.attr.IsDir()
-	isDirInCloud := value.attr.IsDir() && !value.attrFlag.IsSet(AttrFlagNotInCloud)
-	return isObject || isDirInCloud
+	return !value.attrFlag.IsSet(AttrFlagNotInCloud)
 }
 
 func (value *attrCacheItem) isRoot() bool {
@@ -222,33 +246,8 @@ func (value *attrCacheItem) markDeleted(deletedTime time.Time) {
 	}
 	// update flags and timestamp
 	value.attrFlag.Clear(AttrFlagExists)
-	value.attrFlag.Set(AttrFlagValid)
+	value.attrFlag.Clear(AttrFlagNotInCloud)
 	value.cachedAt = deletedTime
-}
-
-func (value *attrCacheItem) invalidate() {
-	// never invalidate the root
-	if value.isRoot() {
-		log.Warn("AttrCache::invalidate : Attempted to invalidate root directory")
-		return
-	}
-	// don't do work that's already done
-	if !value.valid() {
-		return
-	}
-	// recurse
-	for _, val := range value.children {
-		val.invalidate()
-	}
-	// invalidate the parent's listing cache
-	if value.parent == nil {
-		log.Warn("AttrCache::invalidate : %s has no pointer to its parent", value.attr.Path)
-	} else if value.parent.exists() {
-		value.parent.listCache = nil
-		value.parent.listingComplete = false
-	}
-	// set invalid
-	value.attrFlag.Clear(AttrFlagValid)
 }
 
 func (value *attrCacheItem) markInCloud(inCloud bool) {

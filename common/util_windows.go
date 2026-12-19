@@ -151,6 +151,15 @@ func GetFreeRam() (uint64, error) {
 	return v.Available, nil
 }
 
+// TotalMemoryBytes returns total physical RAM in bytes, or 0 on error.
+func TotalMemoryBytes() uint64 {
+	v, err := mem.VirtualMemory()
+	if err != nil {
+		return 0
+	}
+	return v.Total
+}
+
 // List all mount points which were mounted using cloudfuse
 func ListMountPoints() ([]string, error) {
 	out, err := exec.Command(`C:\Program Files (x86)\WinFsp\bin\launchctl-x64.exe`, "list").Output()

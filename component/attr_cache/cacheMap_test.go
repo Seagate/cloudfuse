@@ -216,30 +216,6 @@ func (suite *cacheMapTestSuite) TestMarkDeletedFile() {
 	suite.confirmMarkedDeleted(cachedItem)
 }
 
-func (suite *cacheMapTestSuite) TestInvalidate() {
-	// insert an item
-	path := "a/c1/TempFile.txt"
-	insertTime := time.Now()
-	attr := internal.CreateObjAttr(path, 1024, insertTime)
-	suite.cache.insert(insertOptions{
-		attr:     attr,
-		exists:   true,
-		cachedAt: insertTime,
-	})
-	// validate it is there
-	cachedItem, found := suite.cache.get(path)
-	suite.assert.True(found)
-	suite.assert.NotNil(cachedItem)
-	suite.assert.Equal(path, cachedItem.attr.Path)
-	suite.assert.True(cachedItem.valid())
-
-	// invalidate
-	cachedItem.invalidate()
-
-	// verify it is invalid
-	suite.confirmInvalid(cachedItem)
-}
-
 func (suite *cacheMapTestSuite) TestMarkDeletedFolder() {
 	// insert an item
 	parentPath := "a/c1"
@@ -276,44 +252,6 @@ func (suite *cacheMapTestSuite) TestMarkDeletedFolder() {
 	fileItem, found := suite.cache.get(filePath)
 	suite.assert.True(found)
 	suite.confirmMarkedDeleted(fileItem)
-}
-
-func (suite *cacheMapTestSuite) TestInvalidateFolder() {
-	// insert an item
-	parentPath := "a/c1"
-	filePath := "a/c1/f/TempFile.txt"
-	insertTime := time.Now()
-	attr := internal.CreateObjAttr(filePath, 1024, insertTime)
-	suite.cache.insert(insertOptions{
-		attr:     attr,
-		exists:   true,
-		cachedAt: insertTime,
-	})
-	// validate file item
-	cachedItem, found := suite.cache.get(filePath)
-	suite.assert.True(found)
-	suite.assert.NotNil(cachedItem)
-	suite.assert.Equal(filePath, cachedItem.attr.Path)
-	suite.assert.True(cachedItem.valid())
-	// validate parent item
-	cachedItem, found = suite.cache.get(parentPath)
-	suite.assert.True(found)
-	suite.assert.NotNil(cachedItem)
-	suite.assert.Equal(parentPath, cachedItem.attr.Path)
-	suite.assert.True(cachedItem.valid())
-	suite.assert.True(cachedItem.attr.IsDir())
-
-	// mark "c1" folder deleted
-	cachedItem.invalidate()
-
-	// verify invalid
-	invalidFolderItem, found := suite.cache.get(parentPath)
-	suite.assert.True(found)
-	suite.confirmInvalid(invalidFolderItem)
-	suite.assert.Same(cachedItem, invalidFolderItem)
-	fileItem, found := suite.cache.get(filePath)
-	suite.assert.True(found)
-	suite.confirmInvalid(fileItem)
 }
 
 func (suite *cacheMapTestSuite) TestGetRoot() {
@@ -376,20 +314,6 @@ func (suite *cacheMapTestSuite) confirmMarkedDeleted(item *attrCacheItem) {
 	if item.children != nil {
 		for _, val := range item.children {
 			suite.confirmMarkedDeleted(val)
-		}
-	}
-}
-
-func (suite *cacheMapTestSuite) confirmInvalid(item *attrCacheItem) {
-	// check item
-	suite.T().Helper()
-
-	suite.assert.NotNil(item)
-	suite.assert.False(item.attrFlag.IsSet(AttrFlagValid))
-	// recurse over its children
-	if item.children != nil {
-		for _, val := range item.children {
-			suite.confirmInvalid(val)
 		}
 	}
 }
