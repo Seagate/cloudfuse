@@ -165,7 +165,7 @@ func (ac *AttrCache) Configure(_ bool) error {
 	if config.IsSet(compName+".max-size-mb") && conf.MaxSizeMB > 0 {
 		maxSizeMB = conf.MaxSizeMB
 	}
-	ac.maxFiles = int(maxSizeMB * common.MbToBytes / estimatedEntryBytes)
+	ac.maxFiles = int(maxSizeMB * (common.MbToBytes / estimatedEntryBytes))
 
 	if config.IsSet(compName+".no-symlinks") && !config.IsSet(compName+".enable-symlinks") {
 		ac.enableSymlinks = !conf.NoSymlinks
