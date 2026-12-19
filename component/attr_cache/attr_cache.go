@@ -74,10 +74,9 @@ type AttrCacheOptions struct {
 	Timeout        uint32 `config:"timeout-sec"      yaml:"timeout-sec,omitempty"`
 	NoCacheOnList  bool   `config:"no-cache-on-list" yaml:"no-cache-on-list,omitempty"`
 	EnableSymlinks bool   `config:"enable-symlinks"  yaml:"enable-symlinks,omitempty"`
+	MaxSizeMB      uint32 `config:"max-size-mb"      yaml:"max-size-mb,omitempty"`
 	// hidden option for backward compatibility
 	NoSymlinks bool `config:"no-symlinks" yaml:"no-symlinks,omitempty"`
-
-	MaxSizeMB uint32 `config:"max-size-mb" yaml:"max-size-mb,omitempty"`
 
 	// support v1
 	CacheOnList bool `config:"cache-on-list"`
