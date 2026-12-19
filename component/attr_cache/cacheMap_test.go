@@ -271,6 +271,70 @@ func (suite *cacheMapTestSuite) TestGet() {
 	suite.assert.Equal(path, item.attr.Path)
 }
 
+func (suite *cacheMapTestSuite) TestLRUEvictionAndPromotion() {
+	now := time.Now()
+	c := newCacheTreeMap(4) // root + 3 entries
+
+	c.insert(insertOptions{attr: internal.CreateObjAttr("f1", 1, now), exists: true, cachedAt: now})
+	c.insert(insertOptions{attr: internal.CreateObjAttr("f2", 1, now), exists: true, cachedAt: now})
+	c.insert(insertOptions{attr: internal.CreateObjAttr("f3", 1, now), exists: true, cachedAt: now})
+
+	// promote f1 so f2 becomes the LRU leaf
+	_, found := c.get("f1")
+	suite.assert.True(found)
+
+	c.insert(insertOptions{attr: internal.CreateObjAttr("f4", 1, now), exists: true, cachedAt: now})
+
+	suite.assert.Contains(c.cacheMap, "")
+	suite.assert.Contains(c.cacheMap, "f1")
+	suite.assert.NotContains(c.cacheMap, "f2")
+	suite.assert.Contains(c.cacheMap, "f3")
+	suite.assert.Contains(c.cacheMap, "f4")
+}
+
+func (suite *cacheMapTestSuite) TestLRUEvictionCascadesEmptyParentsAndClearsListing() {
+	now := time.Now()
+	c := newCacheTreeMap(4) // root + 3 entries
+
+	c.insert(
+		insertOptions{attr: internal.CreateObjAttr("d1/f1", 1, now), exists: true, cachedAt: now},
+	)
+	d1, _ := c.get("d1")
+	d1.listingComplete = true
+	d1.listCache = map[string]listCacheSegment{"": {cachedAt: now}}
+
+	// inserting d2/f2 adds 2 entries (total 5 > 4), evicting d1/f1 and clearing d1's listing
+	c.insert(
+		insertOptions{attr: internal.CreateObjAttr("d2/f2", 1, now), exists: true, cachedAt: now},
+	)
+	suite.assert.NotContains(c.cacheMap, "d1/f1")
+	suite.assert.Contains(c.cacheMap, "d1")
+	suite.assert.False(d1.listingComplete)
+	suite.assert.Nil(d1.listCache)
+
+	// one more insert evicts the now-empty parent d1; root stays
+	c.insert(insertOptions{attr: internal.CreateObjAttr("f3", 1, now), exists: true, cachedAt: now})
+	suite.assert.NotContains(c.cacheMap, "d1")
+	suite.assert.Contains(c.cacheMap, "")
+}
+
+func (suite *cacheMapTestSuite) TestLRUSkipsLocalOnlyDirs() {
+	now := time.Now()
+	c := newCacheTreeMap(3) // root + 2 entries
+
+	localDir := c.insert(
+		insertOptions{attr: internal.CreateObjAttrDir("local"), exists: true, cachedAt: now},
+	)
+	localDir.markInCloud(false)
+	c.insert(insertOptions{attr: internal.CreateObjAttr("f1", 1, now), exists: true, cachedAt: now})
+
+	// local is oldest, but !isInCloud(), so f1 is evicted instead
+	c.insert(insertOptions{attr: internal.CreateObjAttr("f2", 1, now), exists: true, cachedAt: now})
+	suite.assert.Contains(c.cacheMap, "local")
+	suite.assert.NotContains(c.cacheMap, "f1")
+	suite.assert.Contains(c.cacheMap, "f2")
+}
+
 func TestCacheMapTestSuite(t *testing.T) {
 	suite.Run(t, new(cacheMapTestSuite))
 }

@@ -345,6 +345,29 @@ func (suite *attrCacheTestSuite) TestConfigMaxSizeMB() {
 	)
 }
 
+func (suite *attrCacheTestSuite) TestConfigDefaultMaxSize() {
+	minEntries := int(64 * common.MbToBytes / estimatedEntryBytes)
+	maxEntries := int(1024 * common.MbToBytes / estimatedEntryBytes)
+	suite.assert.GreaterOrEqual(suite.attrCache.maxFiles, minEntries)
+	suite.assert.LessOrEqual(suite.attrCache.maxFiles, maxEntries)
+}
+
+func (suite *attrCacheTestSuite) TestExpiredEntryRetainedForOffline() {
+	defer suite.cleanupTest()
+	suite.addPathToCache("stale")
+	item, found := suite.attrCache.cache.get("stale")
+	suite.Require().True(found)
+	item.cachedAt = time.Now().Add(-time.Duration(suite.attrCache.cacheTimeout+10) * time.Second)
+
+	opts := internal.GetAttrOptions{Name: "stale"}
+	cloudErr := common.NewCloudUnreachableError(errors.New("offline"))
+	suite.mock.EXPECT().GetAttr(opts).Return(nil, cloudErr)
+
+	attr, err := suite.attrCache.GetAttr(opts)
+	suite.assert.NotNil(attr)
+	suite.assert.ErrorIs(err, &common.CloudUnreachableError{})
+}
+
 func (suite *attrCacheTestSuite) TestConfigZero() {
 	defer suite.cleanupTest()
 	suite.cleanupTest() // clean up the default attr cache generated

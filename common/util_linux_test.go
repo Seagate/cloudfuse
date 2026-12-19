@@ -59,6 +59,10 @@ func (suite *utilTestSuite) TestGetAvailableMemoryBytes() {
 	suite.assert.LessOrEqual(difference, tolerance)
 }
 
+func (suite *utilTestSuite) TestTotalMemoryBytes() {
+	suite.assert.GreaterOrEqual(TotalMemoryBytes(), uint64(MbToBytes))
+}
+
 func readAvailableMemoryBytesFromProcMeminfo() (uint64, error) {
 	data, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
