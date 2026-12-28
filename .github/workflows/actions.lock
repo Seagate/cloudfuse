@@ -24,7 +24,7 @@ workflows:
         - 'actions/setup-go@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'github/codeql-action@v4.39.5'
-        - 'google/osv-scanner-action@v2.7.1'
+        - 'google/osv-scanner-action@v2.8.0'
     '.github/workflows/osv.yaml': []
     '.github/workflows/publish-release.yml':
         - 'actions/cache@v6.1.0'
@@ -145,9 +145,9 @@ dependencies:
         commit: 'sha1-ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a'
         owner_id: 35628013
         repo_id: 232539879
-    'google/osv-scanner-action@v2.7.1':
-        ref: 'v2.7.1'
-        commit: 'sha1-32d3cd482bdadfb38b186c0ad1b031902d55d932'
+    'google/osv-scanner-action@v2.8.0':
+        ref: 'v2.8.0'
+        commit: 'sha1-a2b667c3c1f146327c5e3ec33cc24173895ae77e'
         owner_id: 1342004
         repo_id: 736073144
     'goreleaser/goreleaser-action@v7.3.0':
