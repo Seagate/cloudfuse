@@ -18,7 +18,7 @@ require (
 	github.com/aws/smithy-go v1.28.13
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gdamore/tcell/v2 v2.13.10
-	github.com/go-viper/mapstructure/v2 v2.5.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
 	github.com/montanaflynn/stats v0.15.0
 	github.com/nearora-msft/dist-cache-client-go v0.1.1-0.20261009101416-5c6cc71245fd
 	github.com/netresearch/go-cron v0.19.0
